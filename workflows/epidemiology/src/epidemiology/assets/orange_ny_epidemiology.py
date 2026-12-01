@@ -36,7 +36,8 @@ def to_epi_frame(data: Dict[str, Any]) -> pd.DataFrame:
     weeks[].edCovid/edFlu/edRsv  -> metric 'ed_visits': rate = percent of all ED visits / 100 (fraction, as in San Diego)
     weeks[].edAcuteRespiratory   -> metric 'ed_visits_cases', disease 'ILI': count = acute respiratory ED visits
     hospitalizations.past[]      -> metric 'hospitalizations': count, date = weekEnding
-    hospitalizations.current[]   -> metric 'hospitalizations': count, date = dateUpdated (Wednesdays, ED weeks end Saturdays)
+    hospitalizations.current[]   -> metric 'hospitalizations': count, date = Saturday ending the week of dateUpdated
+        (dateUpdated is a Wednesday; every other date here and in the San Diego outputs is a week-ending Saturday)
     Not mapped: schoolAbsenteeism, vaccinations (season snapshot, not a weekly series), activity level/trend.
     """
     rows = []
@@ -62,7 +63,8 @@ def to_epi_frame(data: Dict[str, Any]) -> pd.DataFrame:
 
     cols = ['Jurisdiction', 'date', 'disease', 'metric', 'observation_type', 'count', 'rate']
     out = pd.DataFrame(rows, columns=cols)
-    out['date'] = pd.to_datetime(out['date']).dt.strftime('%Y-%m-%d')
+    dates = pd.to_datetime(out['date'])
+    out['date'] = (dates + pd.to_timedelta((5 - dates.dt.weekday) % 7, unit='D')).dt.strftime('%Y-%m-%d')
     out[['count', 'rate']] = out[['count', 'rate']].astype(float)
     return out.drop_duplicates(['disease', 'metric', 'date'], keep='last').sort_values(['disease', 'metric', 'date']).reset_index(drop=True)
 

@@ -10,6 +10,7 @@ from dagster import AssetKey, SourceAsset
 # Produced by the `epidemiology` code location
 _epidemiology_keys = [
     AssetKey(["sandiego", "sandiego_epidemiology_hyper_extraction"]),
+    AssetKey(["orange_ny", "orange_ny_ili"]),
 ]
 
 # Produced by the `pathogens` code location

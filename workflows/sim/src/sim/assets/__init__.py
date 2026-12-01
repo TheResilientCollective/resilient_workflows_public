@@ -21,5 +21,7 @@ from .mpox_forecasts import (
     mpox_aggregated_sensor,
 )
 
+from .orange_ny_epidemiology_forecasts import orange_ny_ili_forecast
+
 from .forecast_freshness import forecast_freshness_alert_sensor
 from .resilientllm_status import resilientllm_status_sensor
