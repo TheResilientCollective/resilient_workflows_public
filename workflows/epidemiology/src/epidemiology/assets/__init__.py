@@ -33,3 +33,9 @@ from .sandiego_epidemiology_testing_v2 import (
     sandiego_epidemiology_testing_v2_job,
     sandiego_epidemiology_testing_v2_sensor,
 )
+from .orange_ny_epidemiology import (
+    orange_ny_ili_download,
+    orange_ny_ili,
+    orange_ny_ili_job,
+    orange_ny_ili_sensor,
+)
