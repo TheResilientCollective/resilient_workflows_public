@@ -78,6 +78,7 @@ services:
             - WAHIS_S3_PATH=${WAHIS_S3_PATH:-pathogens/wahis/}
             - WAHIS_BUCKET=${WAHIS_BUCKET:-resilentpublic}
             - FORECAST_GITHUB_RT_TOKEN=${FORECAST_GITHUB_RT_TOKEN}
+            - FORECAST_SIMULATION_ENABLED=${FORECAST_SIMULATION_ENABLED:-true}
         command:
             - "dagster"
             - "api"

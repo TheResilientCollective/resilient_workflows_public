@@ -72,6 +72,8 @@ All assets use `AutomationCondition.eager()` and execute in dependency order wit
 
 Renders Jinja2 YAML templates (`forecast_config.yaml`, `forecast_run.yaml`) with current run variables, creates a simulator configuration via ResilientSIMS API, then executes the simulator workflow. Polls until completion and sends Slack updates. Stores rendered configs to S3 for audit.
 
+Automatic materialization is controlled by `FORECAST_SIMULATION_ENABLED` (default `true`). When set to `false`, this asset has no automation condition, so the simulator is not launched automatically; manual materialization still works. The flag is read at import time, so changing it requires restarting the code location.
+
 ### `process_epidemiology_forecasts`
 **Key:** `["sandiego", "sandiego_epidemiology_airtable"]`
 **Config:** `forecastsS3AssetConfig` (`forecast_run_path`, `github_rt_url`)
@@ -128,7 +130,7 @@ Parses the LLM JSON output and distributes it:
 
 ## Sensor: `epidemiology_forecasts_sensor`
 
-Polls S3 `api_run/` every 10 minutes for new run directories matching the pattern `YYYY-mm-ddTHH-MM-SS_runXX`. When a new run is detected, it:
+Polls S3 `api_run/` every 10 minutes for new run directories matching the pattern `YYYY-mm-ddTHH-MM-SS_runXX`. When `FORECAST_SIMULATION_ENABLED` is `false`, the sensor yields a `SkipReason` without touching S3 or Slack. When a new run is detected, it:
 
 1. Updates the cursor to the new run path
 2. Yields a `RunRequest` for `epidemiology_forecasts_job`

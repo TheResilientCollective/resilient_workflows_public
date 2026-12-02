@@ -100,7 +100,10 @@ def _format_messages(reason: str, last_materialized: datetime | None) -> tuple[s
     ),
 )
 def forecast_freshness_alert_sensor(context: SensorEvaluationContext):
-    from .sandiego_epidemiology_forecasts import SLACK_CHANNEL, send_email
+    from .sandiego_epidemiology_forecasts import FORECAST_SIMULATION_ENABLED, SLACK_CHANNEL, send_email
+
+    if not FORECAST_SIMULATION_ENABLED:
+        return SkipReason("forecast simulation disabled; staleness alerts muted")
 
     logger = get_dagster_logger()
     now = datetime.now(timezone.utc)
