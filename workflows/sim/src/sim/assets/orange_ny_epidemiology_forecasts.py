@@ -25,7 +25,7 @@ from minio.commonconfig import CopySource
 
 from resilient_core.utils import store_assets
 
-from .sandiego_epidemiology_forecasts import (
+from .sandiego_epidemiology_testing_forecasts import (
     FORECAST_BUCKET,
     find_run_directory,
     list_run_files,

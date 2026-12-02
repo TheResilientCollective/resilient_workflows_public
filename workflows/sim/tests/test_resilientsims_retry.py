@@ -124,7 +124,7 @@ def _obj(name, size=0, is_dir=False):
 
 
 def test_find_run_directory_matches_run_id_suffix():
-    from sim.assets.sandiego_epidemiology_forecasts import find_run_directory
+    from sim.assets.sandiego_epidemiology_testing_forecasts import find_run_directory
 
     s3 = MagicMock()
     s3.listPath.return_value = [
@@ -137,7 +137,7 @@ def test_find_run_directory_matches_run_id_suffix():
 
 
 def test_list_run_files_builds_public_urls():
-    from sim.assets.sandiego_epidemiology_forecasts import list_run_files
+    from sim.assets.sandiego_epidemiology_testing_forecasts import list_run_files
 
     s3 = MagicMock()
     s3.publicUrl.side_effect = lambda path, bucket=None: f"https://oss/{bucket}/{path}"

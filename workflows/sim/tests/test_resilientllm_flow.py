@@ -19,7 +19,7 @@ from dagster import (
 )
 
 from sim.assets import resilientllm_status as status_mod
-from sim.assets import sandiego_epidemiology_forecasts as sd
+from sim.assets import sandiego_epidemiology_testing_forecasts as sd
 from sim.assets.resilientllm_status import PARSE_OP_NAME, PollCursor, resilientllm_status_sensor
 from sim.definitions import defs
 from sim.resources.resilientllm import ResilientLLMResource

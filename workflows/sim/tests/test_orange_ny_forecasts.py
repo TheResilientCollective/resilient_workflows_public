@@ -4,8 +4,8 @@ import pandas as pd
 from dagster import build_asset_context, build_sensor_context
 
 from sim.assets import orange_ny_epidemiology_forecasts as orange_ny
-from sim.assets import sandiego_epidemiology_forecasts as sandiego
-from sim.assets.sandiego_epidemiology_forecasts import FORECAST_BUCKET
+from sim.assets import sandiego_epidemiology_testing_forecasts as sandiego_testing
+from sim.assets.sandiego_epidemiology_testing_forecasts import FORECAST_BUCKET
 from sim.assets.orange_ny_epidemiology_forecasts import (
     ORANGE_NY_API_RUN_PATH,
     ORANGE_NY_FORECAST_LATEST_PATH,
@@ -240,19 +240,19 @@ class _FakeSMTP:
 
 def _configure_email(monkeypatch, enabled=True, to='sd@example.com'):
     _FakeSMTP.servers = []
-    monkeypatch.setattr(sandiego, 'EMAIL_ENABLED', enabled)
-    monkeypatch.setattr(sandiego, 'EMAIL_FROM', 'from@example.com')
-    monkeypatch.setattr(sandiego, 'EMAIL_PASSWORD', 'secret')
-    monkeypatch.setattr(sandiego, 'EMAIL_TO', to)
-    monkeypatch.setattr(sandiego, 'EMAIL_SMTP_SERVER', 'smtp.test')
-    monkeypatch.setattr(sandiego, 'EMAIL_SMTP_PORT', 587)
+    monkeypatch.setattr(sandiego_testing, 'EMAIL_ENABLED', enabled)
+    monkeypatch.setattr(sandiego_testing, 'EMAIL_FROM', 'from@example.com')
+    monkeypatch.setattr(sandiego_testing, 'EMAIL_PASSWORD', 'secret')
+    monkeypatch.setattr(sandiego_testing, 'EMAIL_TO', to)
+    monkeypatch.setattr(sandiego_testing, 'EMAIL_SMTP_SERVER', 'smtp.test')
+    monkeypatch.setattr(sandiego_testing, 'EMAIL_SMTP_PORT', 587)
     monkeypatch.setattr(smtplib, 'SMTP', _FakeSMTP)
 
 
 def test_send_email_to_overrides_email_to(monkeypatch):
     _configure_email(monkeypatch)
 
-    ok = sandiego.send_email('subj', 'body', to='a@orange.gov, b@orange.gov')
+    ok = sandiego_testing.send_email('subj', 'body', to='a@orange.gov, b@orange.gov')
 
     assert ok is True
     server = _FakeSMTP.servers[0]
@@ -267,7 +267,7 @@ def test_send_email_to_overrides_email_to(monkeypatch):
 def test_send_email_defaults_to_email_to_when_no_override(monkeypatch):
     _configure_email(monkeypatch, to='sd@example.com')
 
-    ok = sandiego.send_email('subj', 'body')
+    ok = sandiego_testing.send_email('subj', 'body')
 
     assert ok is True
     _, to_addrs = _FakeSMTP.servers[0].sent[0]
@@ -277,7 +277,7 @@ def test_send_email_defaults_to_email_to_when_no_override(monkeypatch):
 def test_send_email_skipped_when_disabled(monkeypatch):
     _configure_email(monkeypatch, enabled=False)
 
-    ok = sandiego.send_email('subj', 'body', to='a@orange.gov')
+    ok = sandiego_testing.send_email('subj', 'body', to='a@orange.gov')
 
     assert ok is False
     assert _FakeSMTP.servers == []
@@ -286,7 +286,7 @@ def test_send_email_skipped_when_disabled(monkeypatch):
 def test_send_email_skipped_without_any_recipient(monkeypatch):
     _configure_email(monkeypatch, to=None)
 
-    ok = sandiego.send_email('subj', 'body')
+    ok = sandiego_testing.send_email('subj', 'body')
 
     assert ok is False
     assert _FakeSMTP.servers == []
@@ -300,7 +300,7 @@ def test_send_email_returns_false_when_smtp_connection_fails(monkeypatch):
 
     monkeypatch.setattr(smtplib, 'SMTP', failing_smtp)
 
-    assert sandiego.send_email('subj', 'body', to='a@orange.gov') is False
+    assert sandiego_testing.send_email('subj', 'body', to='a@orange.gov') is False
 
 
 def test_latest_asset_copies_then_emails_orange_recipients(monkeypatch):
