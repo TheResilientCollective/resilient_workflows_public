@@ -338,7 +338,7 @@ def run_epidemic_simulation(context, sandiego_epidemiology_hyper_extraction: dic
       logger.error(f"Error rendering forecast_config.yaml: {e} ")
       #logger.error(f"config file: {config_config_yaml} ")
       raise e
-  config_info = sims.create_configuration(sims.RESILIENTSIMS_SIMULATOR_ID, config_config_yaml)
+  config_info = sims.create_configuration(sims.RESILIENTSIMS_SIMULATOR_ID, config_config_yaml, asset_key=context.asset_key)
   runs_path = f'sims/configs/epi2/config_{date_path}.yaml'
   config_s3_url = None
   try:
@@ -359,6 +359,7 @@ def run_epidemic_simulation(context, sandiego_epidemiology_hyper_extraction: dic
   # Complete workflow
   result = sims.run_simulator_workflow(
       simulator_pk=sims.RESILIENTSIMS_SIMULATOR_ID,
+      asset_key=context.asset_key,
       #config_data=config_yaml,
       run_data=config_run_yaml,
       slack_resource=slack

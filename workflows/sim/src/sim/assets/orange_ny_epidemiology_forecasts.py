@@ -108,7 +108,7 @@ def orange_ny_ili_forecast(context, orange_ny_ili: dict):
                                                PUBLIC_BUCKET=os.environ.get("PUBLIC_BUCKET"),
                                                RESILIENTSIMS_BUCKET=os.environ.get("RESILIENTSIMS_BUCKET"))
     config_config_yaml = yaml.safe_load(config_config_str)
-    config_info = sims.create_configuration(sims.RESILIENTSIMS_SIMULATOR_ID, config_config_yaml)
+    config_info = sims.create_configuration(sims.RESILIENTSIMS_SIMULATOR_ID, config_config_yaml, asset_key=context.asset_key)
 
     runs_path = f'sims/configs/orange_ny_epi2/config_{date_path}.yaml'
     config_s3_url = None
@@ -124,6 +124,7 @@ def orange_ny_ili_forecast(context, orange_ny_ili: dict):
     config_run_yaml["output_template"]["key_prefix"] = f"{ORANGE_NY_API_RUN_PATH}{{timestamp}}_run{{run_id}}"
     result = sims.run_simulator_workflow(
         simulator_pk=sims.RESILIENTSIMS_SIMULATOR_ID,
+        asset_key=context.asset_key,
         run_data=config_run_yaml,
         slack_resource=context.resources.slack,
     )
