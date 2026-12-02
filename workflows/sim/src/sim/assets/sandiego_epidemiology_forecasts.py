@@ -338,7 +338,7 @@ def run_epidemic_simulation(context, sandiego_epidemiology_hyper_extraction: dic
       logger.error(f"Error rendering forecast_config.yaml: {e} ")
       #logger.error(f"config file: {config_config_yaml} ")
       raise e
-  config_info = sims.create_configuration(sims.RESILIENTSIMS_SIMULATOR_ID, config_config_yaml)
+  config_info = sims.create_configuration(sims.RESILIENTSIMS_SIMULATOR_ID, config_config_yaml, asset_key=context.asset_key)
   runs_path = f'sims/configs/epi2/config_{date_path}.yaml'
   config_s3_url = None
   try:
@@ -359,6 +359,7 @@ def run_epidemic_simulation(context, sandiego_epidemiology_hyper_extraction: dic
   # Complete workflow
   result = sims.run_simulator_workflow(
       simulator_pk=sims.RESILIENTSIMS_SIMULATOR_ID,
+      asset_key=context.asset_key,
       #config_data=config_yaml,
       run_data=config_run_yaml,
       slack_resource=slack
@@ -1292,10 +1293,11 @@ def create_deploy_config(asset_name: str, metadata: Optional[str] = "optional-me
     )
 
 
-def send_email(subject: str, body: str, html_body: str | None = None) -> bool:
-    """Send an email notification via SMTP."""
+def send_email(subject: str, body: str, html_body: str | None = None, to: str | None = None) -> bool:
+    """Send an email notification via SMTP. ``to`` is a comma separated list that overrides EMAIL_TO."""
     logger = get_dagster_logger()
-    if not EMAIL_ENABLED or not EMAIL_FROM or not EMAIL_TO:
+    to_addresses = to or EMAIL_TO
+    if not EMAIL_ENABLED or not EMAIL_FROM or not to_addresses:
         logger.info("Email not configured or disabled, skipping email notification")
         return False
     if not EMAIL_PASSWORD:
@@ -1305,7 +1307,7 @@ def send_email(subject: str, body: str, html_body: str | None = None) -> bool:
         msg = MIMEMultipart('alternative')
         msg['From'] = EMAIL_FROM
         msg['Subject'] = subject
-        recipients = [addr.strip() for addr in EMAIL_TO.split(',')]
+        recipients = [addr.strip() for addr in to_addresses.split(',')]
         msg['To'] = ', '.join(recipients)
         msg.attach(MIMEText(body, 'plain'))
         if html_body:

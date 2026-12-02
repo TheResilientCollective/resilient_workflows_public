@@ -4,7 +4,7 @@ import time
 from datetime import datetime, timezone
 from typing import Dict, Any, Optional, List, Callable, TypeVar
 from pydantic import Field
-from dagster import get_dagster_logger, ConfigurableResource
+from dagster import get_dagster_logger, ConfigurableResource, AssetKey
 from tenacity import (
     Retrying,
     RetryCallState,
@@ -30,6 +30,19 @@ def is_transient_request_error(exc: BaseException) -> bool:
     return False
 
 SLACK_CHANNEL = os.environ.get("SLACK_SIMS_CHANNEL", "#test")
+
+
+def _asset_label(asset_key=None, run_data=None) -> Optional[str]:
+    """Label identifying the asset for logs and Slack; falls back to the run's S3 output key_prefix."""
+    if asset_key is not None:
+        if isinstance(asset_key, AssetKey):
+            return asset_key.to_user_string()
+        return str(asset_key)
+    output_template = (run_data or {}).get("output_template") or {}
+    key_prefix = output_template.get("key_prefix")
+    return f"output prefix {key_prefix}" if key_prefix else None
+
+
 class ResourceWithResilientSimsConfiguration(ConfigurableResource):
     """Base configuration for ResilientSIMS API"""
     RESILIENTSIMS_SERVER_URL: str = Field(
@@ -229,13 +242,15 @@ class ResilientSimsResource(ResourceWithResilientSimsConfiguration):
         logger.warning(f"Simulator {simulator_id} not found")
         return None
 
-    def create_configuration(self, simulator_pk: str, config_data: Dict[str, Any]) -> Dict[str, Any]:
+    def create_configuration(self, simulator_pk: str, config_data: Dict[str, Any], asset_key=None) -> Dict[str, Any]:
         """
         Create a configuration for a simulator
         POST /api/v1/simulators/{simulator_pk}/configurations/
         """
         RESILIENTSIMS_BASE_URL = f"{self.RESILIENTSIMS_SERVER_URL}{self.RESILIENTSIMS_API_PATH}"
         logger = get_dagster_logger()
+        asset_label = _asset_label(asset_key)
+        asset_suffix = f" for asset {asset_label}" if asset_label else ""
 
         def _call():
             session = self._get_session()
@@ -246,14 +261,14 @@ class ResilientSimsResource(ResourceWithResilientSimsConfiguration):
 
         try:
             configuration = self._with_retry(f"create configuration for simulator {simulator_pk}", _call)
-            logger.info(f"Created configuration {configuration.get('id')} for simulator {simulator_pk}")
+            logger.info(f"Created configuration {configuration.get('id')} for simulator {simulator_pk}{asset_suffix}")
             return configuration
 
         except requests.RequestException as e:
-            logger.error(f"Failed to create configuration for simulator {simulator_pk}: {e}")
+            logger.error(f"Failed to create configuration for simulator {simulator_pk}{asset_suffix}: {e}")
             raise
 
-    def run_simulator(self, simulator_pk: str, run_data: Optional[Dict[str, Any]] = None, simulator_name: Optional[str] = None) -> Dict[str, Any]:
+    def run_simulator(self, simulator_pk: str, run_data: Optional[Dict[str, Any]] = None, simulator_name: Optional[str] = None, asset_key=None) -> Dict[str, Any]:
         """
         Run a simulator
         POST /api/v1/simulators/{simulator_pk}/runs/
@@ -262,6 +277,8 @@ class ResilientSimsResource(ResourceWithResilientSimsConfiguration):
         logger = get_dagster_logger()
         if run_data is None:
             run_data = {}
+        asset_label = _asset_label(asset_key, run_data)
+        asset_suffix = f" for asset {asset_label}" if asset_label else ""
 
         def _call():
             session = self._get_session()
@@ -276,11 +293,11 @@ class ResilientSimsResource(ResourceWithResilientSimsConfiguration):
             run_info = self._with_retry(f"start simulator {simulator_pk}", _call)
             run_id = run_info.get('id')
             name_label = f" ({simulator_name})" if simulator_name else ""
-            logger.info(f"Started simulator {simulator_pk}{name_label} run with ID {run_id}")
+            logger.info(f"Started simulator {simulator_pk}{name_label}{asset_suffix} run with ID {run_id}")
             return run_info
 
         except requests.RequestException as e:
-            logger.error(f"Failed to run simulator {simulator_pk}: {e}")
+            logger.error(f"Failed to run simulator {simulator_pk}{asset_suffix}: {e}")
             raise
 
     def get_run_status(self, simulator_pk: str, run_id: str) -> Dict[str, Any]:
@@ -314,7 +331,8 @@ class ResilientSimsResource(ResourceWithResilientSimsConfiguration):
         run_id: str,
         check_interval: int = 30,
         max_wait_time: int = 3600,
-        slack_resource=None
+        slack_resource=None,
+        asset_key=None
     ) -> Dict[str, Any]:
         """
         Monitor a simulator run until completion and optionally send Slack notification
@@ -325,6 +343,7 @@ class ResilientSimsResource(ResourceWithResilientSimsConfiguration):
             check_interval: Seconds between status checks (default: 30)
             max_wait_time: Maximum time to wait in seconds (default: 3600 = 1 hour)
             slack_resource: Optional Slack resource for notifications
+            asset_key: Optional asset key (AssetKey or str) included in logs and notifications
 
         Returns:
             Final status information
@@ -332,8 +351,11 @@ class ResilientSimsResource(ResourceWithResilientSimsConfiguration):
 
         logger = get_dagster_logger()
         start_time = time.time()
+        asset_label = _asset_label(asset_key)
+        asset_suffix = f" for asset {asset_label}" if asset_label else ""
+        asset_line = f"Asset: {asset_label}\n" if asset_label else ""
 
-        logger.info(f"Monitoring simulator {simulator_pk} run {run_id} until completion")
+        logger.info(f"Monitoring simulator {simulator_pk} run {run_id}{asset_suffix} until completion")
 
         while True:
             try:
@@ -341,14 +363,14 @@ class ResilientSimsResource(ResourceWithResilientSimsConfiguration):
                 task_status = status_info.get('task_status')
 
                 if task_status == 'SUCCESS':
-                    logger.info(f"Simulator {simulator_pk} run {run_id} completed successfully")
+                    logger.info(f"Simulator {simulator_pk} run {run_id}{asset_suffix} completed successfully")
 
                     # Send Slack notification if resource provided
                     if slack_resource:
                         try:
                             message = f"""
 ✅ Simulator Run Completed
-Simulator: {simulator_pk}
+{asset_line}Simulator: {simulator_pk}
 Run ID: {run_id}
 Status: {task_status}
 Duration: {time.time() - start_time:.0f} seconds
@@ -361,7 +383,7 @@ Duration: {time.time() - start_time:.0f} seconds
                     return status_info
 
                 elif task_status in ['FAILED', 'REVOKED', 'RETRY', 'FAILURE']:
-                    error_msg = f"Simulator {simulator_pk} run {run_id} failed with status: {task_status}"
+                    error_msg = f"Simulator {simulator_pk} run {run_id}{asset_suffix} failed with status: {task_status}"
                     logger.error(error_msg)
 
                     # Send Slack notification if resource provided
@@ -369,7 +391,7 @@ Duration: {time.time() - start_time:.0f} seconds
                         try:
                             message = f"""
 ❌ Simulator Run Failed
-Simulator: {simulator_pk}
+{asset_line}Simulator: {simulator_pk}
 Run ID: {run_id}
 Status: {task_status}
 Duration: {time.time() - start_time:.0f} seconds
@@ -384,11 +406,11 @@ Duration: {time.time() - start_time:.0f} seconds
                 elif task_status in ['PENDING', 'STARTED', 'RUNNING', 'PROGRESS']:
                     # Check if we've exceeded maximum wait time
                     if time.time() - start_time > max_wait_time:
-                        error_msg = f"Simulator {simulator_pk} run {run_id} exceeded maximum wait time of {max_wait_time} seconds"
+                        error_msg = f"Simulator {simulator_pk} run {run_id}{asset_suffix} exceeded maximum wait time of {max_wait_time} seconds"
                         logger.error(error_msg)
                         raise TimeoutError(error_msg)
 
-                    logger.info(f"Simulator {simulator_pk} run {run_id} still running (status: {task_status})")
+                    logger.info(f"Simulator {simulator_pk} run {run_id}{asset_suffix} still running (status: {task_status})")
                     time.sleep(check_interval)
 
                 else:
@@ -408,6 +430,7 @@ Duration: {time.time() - start_time:.0f} seconds
         run_data: Optional[Dict[str, Any]] = None,
         slack_resource=None,
         monitor: bool = True,
+        asset_key=None,
     ) -> Dict[str, Any]:
         """
         Complete workflow: verify simulator, optionally create config, run, and monitor
@@ -418,6 +441,7 @@ Duration: {time.time() - start_time:.0f} seconds
             run_data: Optional data for the run
             slack_resource: Optional Slack resource for notifications
             monitor: Whether to monitor until completion (default: True)
+            asset_key: Optional asset key (AssetKey or str) identifying the calling asset
 
         Returns:
             Dictionary with run information and final status
@@ -431,28 +455,30 @@ Duration: {time.time() - start_time:.0f} seconds
         if simulator is None:
             raise ValueError(f"Simulator {simulator_pk} does not exist")
         simulator_name = simulator.get('name', simulator_pk)
+        asset_label = _asset_label(asset_key, run_data)
 
         # Step 2: Create configuration if provided
         config_info = None
         if config_data:
-            config_info = self.create_configuration(simulator_pk, config_data)
+            config_info = self.create_configuration(simulator_pk, config_data, asset_key=asset_label)
             logger.info(f"Created configuration: {config_info.get('id')}")
 
         # Step 3: Run simulator
+        asset_line = f"        Asset: {asset_label}\n" if asset_label else ""
         message=f"""
         🆕 Simulator Run Starting
         Simulator: {simulator_pk} ({simulator_name})
-        """
+{asset_line}        """
         slack_resource.get_client().chat_postMessage(channel=SLACK_CHANNEL,
                                                      text=message)
-        run_info = self.run_simulator(simulator_pk, run_data, simulator_name=simulator_name)
+        run_info = self.run_simulator(simulator_pk, run_data, simulator_name=simulator_name, asset_key=asset_label)
         run_id = run_info.get('id')
 
         # Step 4: Monitor if requested
         final_status = None
         if monitor:
             final_status = self.monitor_run_until_completion(
-                simulator_pk, run_id, slack_resource=slack_resource
+                simulator_pk, run_id, slack_resource=slack_resource, asset_key=asset_label
             )
 
         duration = time.time() - workflow_start
@@ -460,6 +486,7 @@ Duration: {time.time() - start_time:.0f} seconds
         return {
             "simulator_pk": simulator_pk,
             "simulator_name": simulator_name,
+            "asset_key": asset_label,
             "config_info": config_info,
             "run_info": run_info,
             "final_status": final_status,

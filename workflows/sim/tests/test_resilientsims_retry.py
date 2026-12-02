@@ -232,3 +232,97 @@ def test_mpox_simulation_metadata_has_runtime_and_s3_links():
     assert md["s3_run_url"].value == "https://oss/resilientmpox/api_run/2026-11-12T00-00-00_run3/"
     assert "out.json" in md["s3_files"].value
     assert md["run_path"].value == out.value
+
+
+# ── Asset identification in logs and Slack notifications ──────────────────────
+
+def test_asset_label_normalises_asset_key_and_falls_back_to_key_prefix():
+    from sim.resources.resilientsims import _asset_label
+
+    assert _asset_label(AssetKey(["orange_ny", "ili"])) == "orange_ny/ili"
+    assert _asset_label("sandiego/epi") == "sandiego/epi"
+    assert _asset_label(None, {"output_template": {"key_prefix": "api_run/x"}}) == "output prefix api_run/x"
+    assert _asset_label(AssetKey(["a", "b"]), {"output_template": {"key_prefix": "api_run/x"}}) == "a/b"
+    assert _asset_label(None, {}) is None
+    assert _asset_label(None) is None
+
+
+def test_workflow_slack_start_and_result_include_asset_key():
+    res = make_resource()
+    slack = MagicMock()
+    with patch.object(ResilientSimsResource, "verify_simulator_exists", return_value={"id": 1, "name": "epi"}), \
+         patch.object(ResilientSimsResource, "run_simulator", return_value={"id": 7}) as run, \
+         patch.object(ResilientSimsResource, "monitor_run_until_completion", return_value={"task_status": "SUCCESS"}) as monitor:
+        result = res.run_simulator_workflow(1, run_data={}, slack_resource=slack,
+                                            asset_key=AssetKey(["sandiego", "epi_forecast"]))
+
+    start_text = slack.get_client.return_value.chat_postMessage.call_args.kwargs["text"]
+    assert "Simulator Run Starting" in start_text
+    assert "Asset: sandiego/epi_forecast" in start_text
+    assert result["asset_key"] == "sandiego/epi_forecast"
+    assert run.call_args.kwargs["asset_key"] == "sandiego/epi_forecast"
+    assert monitor.call_args.kwargs["asset_key"] == "sandiego/epi_forecast"
+
+
+def test_workflow_falls_back_to_output_key_prefix_when_no_asset_key():
+    res = make_resource()
+    slack = MagicMock()
+    run_data = {"output_template": {"key_prefix": "api_run/x"}}
+    with patch.object(ResilientSimsResource, "verify_simulator_exists", return_value={"id": 1, "name": "epi"}), \
+         patch.object(ResilientSimsResource, "run_simulator", return_value={"id": 7}), \
+         patch.object(ResilientSimsResource, "monitor_run_until_completion", return_value={"task_status": "SUCCESS"}):
+        result = res.run_simulator_workflow(1, run_data=run_data, slack_resource=slack)
+
+    start_text = slack.get_client.return_value.chat_postMessage.call_args.kwargs["text"]
+    assert "Asset: output prefix api_run/x" in start_text
+    assert result["asset_key"] == "output prefix api_run/x"
+
+
+def test_monitor_success_and_failure_include_asset_key():
+    res = make_resource()
+    key = "sandiego/epi_forecast"
+
+    slack = MagicMock()
+    with patch.object(ResilientSimsResource, "get_run_status", return_value={"task_status": "SUCCESS"}):
+        res.monitor_run_until_completion(1, 7, slack_resource=slack, asset_key=AssetKey(["sandiego", "epi_forecast"]))
+    done_text = slack.get_client.return_value.chat_postMessage.call_args.kwargs["text"]
+    assert "Simulator Run Completed" in done_text
+    assert f"Asset: {key}" in done_text
+
+    slack = MagicMock()
+    with patch.object(ResilientSimsResource, "get_run_status", return_value={"task_status": "FAILED"}):
+        with pytest.raises(RuntimeError) as exc:
+            res.monitor_run_until_completion(1, 7, slack_resource=slack, asset_key=key)
+    assert key in str(exc.value)
+    fail_text = slack.get_client.return_value.chat_postMessage.call_args.kwargs["text"]
+    assert "Simulator Run Failed" in fail_text
+    assert f"Asset: {key}" in fail_text
+
+
+def test_forecast_asset_passes_its_asset_key_to_resource(monkeypatch):
+    import sim.assets.sandiego_epidemiology_forecasts as m
+    from dagster import build_asset_context
+
+    sims = MagicMock()
+    sims.RESILIENTSIMS_SIMULATOR_ID = 1
+    sims.RESILIENTSIMS_BUCKET = "resilientseasonal"
+    sims.create_configuration.return_value = {"id": 5}
+    sims.run_simulator_workflow.return_value = {
+        "simulator_name": "epi",
+        "run_info": {"id": 7},
+        "final_status": {"task_status": "SUCCESS"},
+        "started_at": "2026-11-12T00:00:00+00:00",
+        "duration_seconds": 90.0,
+    }
+    s3 = MagicMock()
+    s3.publicUrl.side_effect = lambda path, bucket=None: f"https://oss/{bucket or 'test-bucket'}/{path}"
+    s3.listPath.return_value = [_obj("api_run/2026-11-12T00-00-00_run7/")]
+    s3.getClient.return_value.list_objects.return_value = []
+    monkeypatch.setattr(m.store_assets, "text_to_s3", lambda *a, **k: None)
+    monkeypatch.chdir(Path(m.__file__).resolve().parents[3])
+
+    ctx = build_asset_context(resources={"resilientsims": sims, "s3": s3, "slack": MagicMock()})
+    m.run_epidemic_simulation(ctx, {"date_path": "2026-11-12"})
+
+    assert sims.create_configuration.call_args.kwargs["asset_key"] is not None
+    assert sims.run_simulator_workflow.call_args.kwargs["asset_key"] is not None

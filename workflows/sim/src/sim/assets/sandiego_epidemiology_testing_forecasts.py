@@ -104,7 +104,7 @@ def sandiego_epidemiology_testing_forecast(context, sd_testing_v2: dict):
                                                PUBLIC_BUCKET=os.environ.get("PUBLIC_BUCKET"),
                                                RESILIENTSIMS_BUCKET=os.environ.get("RESILIENTSIMS_BUCKET"))
     config_config_yaml = yaml.safe_load(config_config_str)
-    config_info = sims.create_configuration(sims.RESILIENTSIMS_SIMULATOR_ID, config_config_yaml)
+    config_info = sims.create_configuration(sims.RESILIENTSIMS_SIMULATOR_ID, config_config_yaml, asset_key=context.asset_key)
 
     runs_path = f'sims/configs/sandiego_testing_epi2/config_{date_path}.yaml'
     config_s3_url = None
@@ -120,6 +120,7 @@ def sandiego_epidemiology_testing_forecast(context, sd_testing_v2: dict):
     config_run_yaml["output_template"]["key_prefix"] = f"{SANDIEGO_TESTING_API_RUN_PATH}{{timestamp}}_run{{run_id}}"
     result = sims.run_simulator_workflow(
         simulator_pk=sims.RESILIENTSIMS_SIMULATOR_ID,
+        asset_key=context.asset_key,
         run_data=config_run_yaml,
         slack_resource=context.resources.slack,
     )

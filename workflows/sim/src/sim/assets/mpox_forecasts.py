@@ -134,6 +134,7 @@ def run_mpox_simulation(context) -> Output:
     logger.info(f"Starting mpox simulation with simulator {sims.RESILIENTSIMS_SIMULATOR_ID}")
     result = sims.run_simulator_workflow(
         simulator_pk=sims.RESILIENTSIMS_SIMULATOR_ID,
+        asset_key=context.asset_key,
         run_data=run_data,
         slack_resource=slack,
         monitor=True,
