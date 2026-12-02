@@ -1,6 +1,47 @@
 import pandas as pd
+import pytest
+from minio.commonconfig import CopySource
 
-from sim.assets.sandiego_epidemiology_testing_forecasts import to_simulator_frame, SIMULATOR_COLUMNS
+from sim.assets.sandiego_epidemiology_forecasts import FORECAST_BUCKET
+from sim.assets.sandiego_epidemiology_testing_forecasts import (
+    SANDIEGO_TESTING_FORECAST_LATEST_PATH,
+    SIMULATOR_COLUMNS,
+    copy_forecast_to_latest,
+    latest_forecast_key,
+    to_simulator_frame,
+)
+
+RUN_DIR = 'sandiego_ca/testing/api_run/2026-12-02T04-27-01_run190/'
+
+
+class _FakeObject:
+    def __init__(self, object_name):
+        self.object_name = object_name
+
+
+class _FakeClient:
+    def __init__(self):
+        self.copies = []
+
+    def copy_object(self, bucket, key, source):
+        assert isinstance(source, CopySource)
+        self.copies.append((bucket, key))
+
+
+class _FakeS3:
+    S3_BUCKET = 'dest-bucket'
+
+    def __init__(self, listing):
+        self.listing = listing
+        self.listed = []
+        self.client = _FakeClient()
+
+    def listPath(self, path, bucket):
+        self.listed.append((path, bucket))
+        return [_FakeObject(name) for name in self.listing.get(path, [])]
+
+    def getClient(self):
+        return self.client
 
 
 def _epi_rows(rows):
@@ -71,3 +112,42 @@ def test_other_metrics_are_ignored():
     assert len(out) == 1
     assert out.iloc[0]['weekly_admissions'] == 7.0
     assert out.iloc[0]['cases'] == 0.0
+
+
+def test_latest_key_renames_influenza_to_flu_and_keeps_basename():
+    key = latest_forecast_key(f'{RUN_DIR}ForAirTable/Influenza_hosp_Rt.csv')
+
+    assert key == f'{SANDIEGO_TESTING_FORECAST_LATEST_PATH}/FLU_hosp_Rt.csv'
+
+
+def test_copy_forecast_to_latest_copies_every_for_airtable_file():
+    files = [f'{RUN_DIR}ForAirTable/COVID_case_reports.csv', f'{RUN_DIR}ForAirTable/Influenza_hosp_reports.csv']
+    s3 = _FakeS3({f'{RUN_DIR}ForAirTable/': files + [f'{RUN_DIR}ForAirTable/']})
+
+    copied = copy_forecast_to_latest(s3, RUN_DIR)
+
+    assert s3.listed == [(f'{RUN_DIR}ForAirTable/', FORECAST_BUCKET)]
+    expected = [
+        f'{SANDIEGO_TESTING_FORECAST_LATEST_PATH}/COVID_case_reports.csv',
+        f'{SANDIEGO_TESTING_FORECAST_LATEST_PATH}/FLU_hosp_reports.csv',
+    ]
+    assert copied == expected
+    assert s3.client.copies == [('dest-bucket', key) for key in expected]
+
+
+def test_copy_forecast_to_latest_accepts_run_dir_without_trailing_slash():
+    s3 = _FakeS3({f'{RUN_DIR}ForAirTable/': [f'{RUN_DIR}ForAirTable/RSV_hosp_Rt.csv']})
+
+    copied = copy_forecast_to_latest(s3, RUN_DIR.rstrip('/'))
+
+    assert copied == [f'{SANDIEGO_TESTING_FORECAST_LATEST_PATH}/RSV_hosp_Rt.csv']
+
+
+def test_copy_forecast_to_latest_raises_without_run_dir():
+    with pytest.raises(Exception, match='No run_dir'):
+        copy_forecast_to_latest(_FakeS3({}), None)
+
+
+def test_copy_forecast_to_latest_raises_on_empty_for_airtable_folder():
+    with pytest.raises(Exception, match='No ForAirTable files'):
+        copy_forecast_to_latest(_FakeS3({}), RUN_DIR)

@@ -1,9 +1,11 @@
 import os
 from io import StringIO
+from pathlib import Path
 
 import numpy as np
 import pandas as pd
 import yaml
+from minio.commonconfig import CopySource
 from dagster import AssetIn, AssetKey, AutomationCondition, Output, asset, get_dagster_logger
 from epiweeks import Week
 from jinja2 import Environment, FileSystemLoader, select_autoescape
@@ -24,6 +26,7 @@ SIMULATOR_COLUMNS = ['disease_year', 'disease_week', 'epiweek_start', 'epiweek_e
                      'cases', 'weekly_admissions', 'deaths']
 # validated epi-schema metric -> simulator column; hospitalizations define the epiweeks
 SIMULATOR_METRICS = {'hospitalizations': 'weekly_admissions', 'ed_visits_cases': 'cases', 'deaths': 'deaths'}
+SANDIEGO_TESTING_FORECAST_LATEST_PATH = "latest/sandiego_epidemiology_testing_v2/forecast"
 
 
 def to_simulator_frame(epi_df: pd.DataFrame) -> pd.DataFrame:
@@ -140,3 +143,44 @@ def sandiego_epidemiology_testing_forecast(context, sd_testing_v2: dict):
         run_dir, run_files, config_id=config_info.get("id"), config_s3_url=config_s3_url,
     )
     return Output(result, metadata=metadata)
+
+
+def latest_forecast_key(object_name: str) -> str:
+    """Destination key under the latest path, renaming Influenza to FLU as the original San Diego chain does."""
+    return f"{SANDIEGO_TESTING_FORECAST_LATEST_PATH}/{Path(object_name).name.replace('Influenza', 'FLU')}"
+
+
+def copy_forecast_to_latest(s3_resource, run_dir: str | None, bucket: str = FORECAST_BUCKET) -> list[str]:
+    """Copy the ForAirTable portal CSVs of a testing forecast run to the latest path in S3_BUCKET."""
+    if not run_dir:
+        raise Exception("No run_dir found in sandiego_epidemiology_testing_forecast output. Rerun the forecast asset")
+    for_airtable_path = f"{run_dir.rstrip('/')}/ForAirTable/"
+    files = [f for f in s3_resource.listPath(for_airtable_path, bucket=bucket)
+             if not f.object_name.endswith('/')]
+    if not files:
+        raise Exception(f"No ForAirTable files found under {bucket}/{for_airtable_path}")
+    client = s3_resource.getClient()
+    copied = []
+    for f in files:
+        dest = latest_forecast_key(f.object_name)
+        client.copy_object(s3_resource.S3_BUCKET, dest, CopySource(bucket, f.object_name))
+        copied.append(dest)
+    return copied
+
+
+@asset(
+    group_name="health",
+    key_prefix="sandiego",
+    name="sandiego_epidemiology_testing_forecast_latest",
+    required_resource_keys={"s3"},
+    ins={
+        "sandiego_epidemiology_testing_forecast": AssetIn(key=AssetKey(["sandiego", "sandiego_epidemiology_testing_forecast"])),
+    },
+    automation_condition=AutomationCondition.eager(),
+)
+def sandiego_epidemiology_testing_forecast_latest(context, sandiego_epidemiology_testing_forecast: dict):
+    logger = get_dagster_logger()
+    run_dir = sandiego_epidemiology_testing_forecast.get("run_dir")
+    copied = copy_forecast_to_latest(context.resources.s3, run_dir)
+    logger.info(f"Copied {len(copied)} testing forecast files from {run_dir} to {SANDIEGO_TESTING_FORECAST_LATEST_PATH}")
+    return {"run_dir": run_dir, "files": copied}
