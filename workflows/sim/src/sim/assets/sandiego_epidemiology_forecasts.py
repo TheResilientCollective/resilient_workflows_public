@@ -30,7 +30,7 @@ from dagster import (
     define_asset_job,
     AssetKey,
     AutomationCondition, RunConfig, Config, EnvVar,
-Output, AssetIn, MetadataValue
+Output, AssetIn, MetadataValue, SkipReason
 )
 from pydantic import BaseModel, Field
 from typing import Optional
@@ -78,6 +78,7 @@ EMAIL_FROM = os.environ.get("EMAIL_FROM")
 EMAIL_PASSWORD = os.environ.get("EMAIL_PASSWORD")
 EMAIL_TO = os.environ.get("EMAIL_TO")
 EMAIL_ENABLED = os.environ.get("EMAIL_ENABLED", "false").lower() == "true"
+FORECAST_SIMULATION_ENABLED = os.environ.get("FORECAST_SIMULATION_ENABLED", "true").lower() == "true"
 FORECAST_AIRTABLE_ENABLED=os.environ.get("FORECAST_AIRTABLE_ENABLE", "false").lower() == "true"
 FORECAST_AIRTABLE_RSV_PORTAL_RECORDID=os.environ.get("FORECAST_AIRTABLE_RSV_PORTAL_RECORDID","rec4NITTQNAONirhd")
 FORECAST_AIRTABLE_RSV_PORTAL_RECORDNAME=os.environ.get("FORECAST_AIRTABLE_RSV_PORTAL_RECORDNAME","CoSD-ILI-Report")
@@ -308,7 +309,7 @@ def simulation_run_metadata(s3_resource, result: dict, simulator_id, bucket: str
        ins={
            "sandiego_epidemiology_hyper_extraction": AssetIn(key=AssetKey([f"sandiego", "sandiego_epidemiology_hyper_extraction"])),
        },
-       automation_condition=AutomationCondition.eager()
+       automation_condition=AutomationCondition.eager() if FORECAST_SIMULATION_ENABLED else None
        )
 def run_epidemic_simulation(context, sandiego_epidemiology_hyper_extraction: dict):
   sims = context.resources.resilientsims
@@ -828,6 +829,10 @@ def epidemiology_forecasts_sensor(context: SensorEvaluationContext):
     Sensor to watch for new forecast runs in S3 path /seasonal_forecast/api_run
     Triggers when new run directories matching pattern YYYY-mm-ddTHH-MM-SS_runXX are found
     """
+    if not FORECAST_SIMULATION_ENABLED:
+        yield SkipReason("Sandiego epidemiology forecast simulation disabled via FORECAST_SIMULATION_ENABLED")
+        return
+
     logger = get_dagster_logger()
     s3_resource = context.resources.s3
     slack_resource = context.resources.slack
