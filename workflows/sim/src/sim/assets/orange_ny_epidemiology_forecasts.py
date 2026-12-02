@@ -1,11 +1,27 @@
 import os
 from io import StringIO
+from pathlib import Path
 
 import pandas as pd
 import yaml
-from dagster import AssetIn, AssetKey, AutomationCondition, Output, asset, get_dagster_logger
+from dagster import (
+    AssetIn,
+    AssetKey,
+    AutomationCondition,
+    Config,
+    Output,
+    RunConfig,
+    RunRequest,
+    SensorEvaluationContext,
+    SkipReason,
+    asset,
+    define_asset_job,
+    get_dagster_logger,
+    sensor,
+)
 from epiweeks import Week
 from jinja2 import Environment, FileSystemLoader, select_autoescape
+from minio.commonconfig import CopySource
 
 from resilient_core.utils import store_assets
 
@@ -13,11 +29,14 @@ from .sandiego_epidemiology_forecasts import (
     FORECAST_BUCKET,
     find_run_directory,
     list_run_files,
+    send_email,
     simulation_run_metadata,
 )
 
 ORANGE_NY_OUTPUT_PATH = 'pathogens/orange_ny/ili/output'
 ORANGE_NY_API_RUN_PATH = os.environ.get("ORANGE_NY_API_RUN_PATH", "orange_ny/api_run/")
+ORANGE_NY_FORECAST_LATEST_PATH = "latest/epi/orange_ny/forecast"
+ORANGE_NY_EMAIL_TO = os.environ.get("ORANGE_NY_EMAIL_TO")
 SIMULATOR_DISEASES = ['COVID', 'FLU', 'RSV']
 SIMULATOR_COLUMNS = ['disease_year', 'disease_week', 'epiweek_start', 'epiweek_end',
                      'cases', 'weekly_admissions', 'deaths']
@@ -128,3 +147,109 @@ def orange_ny_ili_forecast(context, orange_ny_ili: dict):
         run_dir, run_files, config_id=config_info.get("id"), config_s3_url=config_s3_url,
     )
     return Output(result, metadata=metadata)
+
+
+def latest_forecast_key(object_name: str) -> str:
+    """Destination key under the latest path, renaming Influenza to FLU as the San Diego chain does."""
+    return f"{ORANGE_NY_FORECAST_LATEST_PATH}/{Path(object_name).name.replace('Influenza', 'FLU')}"
+
+
+def copy_forecast_to_latest(s3_resource, run_dir: str | None, bucket: str = FORECAST_BUCKET) -> list[str]:
+    """Copy the ForAirTable portal CSVs of an Orange County forecast run to the latest path."""
+    if not run_dir:
+        raise Exception("No run_dir found in orange_ny_ili_forecast output. Rerun the forecast asset")
+    for_airtable_path = f"{run_dir.rstrip('/')}/ForAirTable/"
+    files = [f for f in s3_resource.listPath(for_airtable_path, bucket=bucket)
+             if not f.object_name.endswith('/')]
+    if not files:
+        raise Exception(f"No ForAirTable files found under {bucket}/{for_airtable_path}")
+    client = s3_resource.getClient()
+    copied = []
+    for f in files:
+        dest = latest_forecast_key(f.object_name)
+        client.copy_object(s3_resource.S3_BUCKET, dest, CopySource(bucket, f.object_name))
+        copied.append(dest)
+    return copied
+
+
+def email_forecast_available(s3_resource, run_dir: str, copied: list[str]) -> bool:
+    """Email the Orange County recipients links to the latest forecast files. Skipped while ORANGE_NY_EMAIL_TO is unset."""
+    logger = get_dagster_logger()
+    if not ORANGE_NY_EMAIL_TO:
+        logger.info("ORANGE_NY_EMAIL_TO not set, skipping orange_ny forecast email")
+        return False
+    links = [(Path(key).name, s3_resource.publicUrl(key)) for key in copied]
+    subject = "Orange County NY forecast available"
+    intro = f"The Orange County NY forecast from {run_dir} is available in the latest folder:"
+    body = "\n".join([intro, ""] + [f"{name}: {url}" for name, url in links])
+    items = "".join(f'<li><a href="{url}">{name}</a></li>' for name, url in links)
+    html_body = f"<p>{intro}</p><ul>{items}</ul>"
+    return send_email(subject, body, html_body, to=ORANGE_NY_EMAIL_TO)
+
+
+class OrangeNyForecastLatestConfig(Config):
+    forecast_run_path: str
+
+
+@asset(
+    group_name="health",
+    key_prefix="orange_ny",
+    name="orange_ny_ili_forecast_latest",
+    required_resource_keys={"s3"},
+    # deps declares lineage without requiring the value to be passed in;
+    # the actual trigger comes from orange_ny_forecast_sensor.
+    deps=[AssetKey(["orange_ny", "orange_ny_ili_forecast"])],
+)
+def orange_ny_ili_forecast_latest(context, config: OrangeNyForecastLatestConfig):
+    logger = get_dagster_logger()
+    s3_resource = context.resources.s3
+    run_dir = config.forecast_run_path
+    copied = copy_forecast_to_latest(s3_resource, run_dir)
+    logger.info(f"Copied {len(copied)} orange_ny forecast files from {run_dir} to {ORANGE_NY_FORECAST_LATEST_PATH}")
+    try:
+        email_forecast_available(s3_resource, run_dir, copied)
+    except Exception as e:
+        logger.error(f"Could not send orange_ny forecast email: {e}")
+    return {"run_dir": run_dir, "files": copied}
+
+
+orange_ny_forecast_latest_job = define_asset_job(
+    name="orange_ny_forecast_latest_job",
+    selection=[AssetKey(["orange_ny", "orange_ny_ili_forecast_latest"])],
+)
+
+
+@sensor(
+    job=orange_ny_forecast_latest_job,
+    name="orange_ny_forecast_sensor",
+    minimum_interval_seconds=600,
+    required_resource_keys={"s3"},
+)
+def orange_ny_forecast_sensor(context: SensorEvaluationContext):
+    """Watch the Orange County ResilientSIMS run directories and copy each new complete run to latest."""
+    s3_resource = context.resources.s3
+    run_objects = list(s3_resource.listPath(ORANGE_NY_API_RUN_PATH, bucket=FORECAST_BUCKET))
+    if not run_objects:
+        yield SkipReason("No orange_ny run directories found")
+        return
+    run_path = sorted(run_objects, key=lambda x: x.object_name)[-1].object_name
+    if run_path == (context.cursor or ""):
+        yield SkipReason(f"Run {run_path} already processed")
+        return
+    ready = [f for f in s3_resource.listPath(f"{run_path.rstrip('/')}/ForAirTable/", bucket=FORECAST_BUCKET)
+             if not f.object_name.endswith('/')]
+    if not ready:
+        yield SkipReason(f"Run {run_path} has no ForAirTable files yet")
+        return
+    context.update_cursor(run_path)
+    yield RunRequest(
+        run_key=f"orange_ny_forecast_latest_{Path(run_path.rstrip('/')).name}",
+        tags={"forecast_run_path": run_path},
+        run_config=RunConfig(
+            ops={
+                "orange_ny__orange_ny_ili_forecast_latest": {
+                    "config": {"forecast_run_path": run_path}
+                }
+            }
+        ),
+    )

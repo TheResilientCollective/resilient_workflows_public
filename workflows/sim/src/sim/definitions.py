@@ -107,6 +107,7 @@ all_sensors = [
     assets_pkg.mpox_aggregated_sensor,
     assets_pkg.forecast_freshness_alert_sensor,
     assets_pkg.resilientllm_status_sensor,
+    assets_pkg.orange_ny_forecast_sensor,
 ]
 
 minio = S3Resource(
@@ -161,5 +162,5 @@ defs = Definitions(
     assets=[*all_assets, *all_source_assets],
     resources=resources[deployment_name],
     sensors=all_sensors,
-    jobs=[assets_pkg.resilientllm_sd_disease_job],
+    jobs=[assets_pkg.resilientllm_sd_disease_job, assets_pkg.orange_ny_forecast_latest_job],
 )

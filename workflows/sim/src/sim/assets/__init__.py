@@ -21,7 +21,12 @@ from .mpox_forecasts import (
     mpox_aggregated_sensor,
 )
 
-from .orange_ny_epidemiology_forecasts import orange_ny_ili_forecast
+from .orange_ny_epidemiology_forecasts import (
+    orange_ny_ili_forecast,
+    orange_ny_ili_forecast_latest,
+    orange_ny_forecast_latest_job,
+    orange_ny_forecast_sensor,
+)
 
 from .sandiego_epidemiology_testing_forecasts import (
     sandiego_epidemiology_testing_forecast,

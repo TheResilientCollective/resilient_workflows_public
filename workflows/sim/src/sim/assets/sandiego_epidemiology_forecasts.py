@@ -1292,10 +1292,11 @@ def create_deploy_config(asset_name: str, metadata: Optional[str] = "optional-me
     )
 
 
-def send_email(subject: str, body: str, html_body: str | None = None) -> bool:
-    """Send an email notification via SMTP."""
+def send_email(subject: str, body: str, html_body: str | None = None, to: str | None = None) -> bool:
+    """Send an email notification via SMTP. ``to`` is a comma separated list that overrides EMAIL_TO."""
     logger = get_dagster_logger()
-    if not EMAIL_ENABLED or not EMAIL_FROM or not EMAIL_TO:
+    to_addresses = to or EMAIL_TO
+    if not EMAIL_ENABLED or not EMAIL_FROM or not to_addresses:
         logger.info("Email not configured or disabled, skipping email notification")
         return False
     if not EMAIL_PASSWORD:
@@ -1305,7 +1306,7 @@ def send_email(subject: str, body: str, html_body: str | None = None) -> bool:
         msg = MIMEMultipart('alternative')
         msg['From'] = EMAIL_FROM
         msg['Subject'] = subject
-        recipients = [addr.strip() for addr in EMAIL_TO.split(',')]
+        recipients = [addr.strip() for addr in to_addresses.split(',')]
         msg['To'] = ', '.join(recipients)
         msg.attach(MIMEText(body, 'plain'))
         if html_body:
