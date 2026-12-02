@@ -23,5 +23,7 @@ from .mpox_forecasts import (
 
 from .orange_ny_epidemiology_forecasts import orange_ny_ili_forecast
 
+from .sandiego_epidemiology_testing_forecasts import sandiego_epidemiology_testing_forecast
+
 from .forecast_freshness import forecast_freshness_alert_sensor
 from .resilientllm_status import resilientllm_status_sensor

@@ -11,6 +11,7 @@ from dagster import AssetKey, SourceAsset
 _epidemiology_keys = [
     AssetKey(["sandiego", "sandiego_epidemiology_hyper_extraction"]),
     AssetKey(["orange_ny", "orange_ny_ili"]),
+    AssetKey(["sandiego", "sd_testing_v2"]),
 ]
 
 # Produced by the `pathogens` code location
