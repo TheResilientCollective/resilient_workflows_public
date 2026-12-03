@@ -1,4 +1,4 @@
-"""Freshness monitoring for ``sandiego/sandiego_epidemiology_forecast``.
+"""Freshness monitoring for ``sandiego/sandiego_epidemiology_testing_forecast``.
 
 The forecast normally runs weekly. If no materialization has happened in
 ``FORECAST_STALE_AFTER`` (7.5 days), the pipeline that feeds it has stalled
@@ -27,11 +27,11 @@ from dagster import (
     sensor,
 )
 
-FORECAST_ASSET_KEY = AssetKey(["sandiego", "sandiego_epidemiology_forecast"])
+FORECAST_ASSET_KEY = AssetKey(["sandiego", "sandiego_epidemiology_testing_forecast"])
 FORECAST_STALE_AFTER = timedelta(days=7.5)
 FORECAST_FRESHNESS_POLICY = FreshnessPolicy.time_window(fail_window=FORECAST_STALE_AFTER)
 FORECAST_FRESHNESS_REALERT_HOURS = float(os.environ.get("FORECAST_FRESHNESS_REALERT_HOURS", "24"))
-DAGSTER_URL = f'https://{os.environ.get("SCHED_HOSTNAME", "sched")}.{os.environ.get("HOST", "local")}/assets/sandiego/sandiego_epidemiology_forecast?view=events'
+DAGSTER_URL = f'https://{os.environ.get("SCHED_HOSTNAME", "sched")}.{os.environ.get("HOST", "local")}/assets/{"/".join(FORECAST_ASSET_KEY.path)}?view=events'
 
 
 def forecast_staleness(
@@ -84,7 +84,7 @@ def _format_messages(reason: str, last_materialized: datetime | None) -> tuple[s
         f"Status: {reason}\n"
         f"Last materialization: {last_str}\n"
         f"Dagster: {DAGSTER_URL}\n\n"
-        "Check the upstream sandiego_epidemiology_hyper_extraction asset and the "
+        "Check the upstream sandiego_epidemiology_testing sd_testing_v2 asset and the "
         "ResilientSims run queue."
     )
     return slack_text, subject, body
@@ -95,12 +95,13 @@ def _format_messages(reason: str, last_materialized: datetime | None) -> tuple[s
     minimum_interval_seconds=3600,
     required_resource_keys={"slack"},
     description=(
-        f"Alerts Slack and email when sandiego/sandiego_epidemiology_forecast has not "
+        f"Alerts Slack and email when sandiego/sandiego_epidemiology_testing_forecast has not "
         f"materialized in {FORECAST_STALE_AFTER.total_seconds() / 86400:g} days."
     ),
 )
 def forecast_freshness_alert_sensor(context: SensorEvaluationContext):
-    from .sandiego_epidemiology_forecasts import FORECAST_SIMULATION_ENABLED, SLACK_CHANNEL, send_email
+    from .sandiego_epidemiology_forecasts import FORECAST_SIMULATION_ENABLED
+    from .sandiego_epidemiology_testing_forecasts import SLACK_CHANNEL, send_email
 
     if not FORECAST_SIMULATION_ENABLED:
         return SkipReason("forecast simulation disabled; staleness alerts muted")

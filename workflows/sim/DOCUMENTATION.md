@@ -15,7 +15,8 @@ workflows/sim/
     ├── source_assets.py                        # Cross-location asset dependencies
     ├── assets/
     │   ├── __init__.py
-    │   └── sandiego_epidemiology_forecasts.py  # All asset implementations
+    │   ├── sandiego_epidemiology_forecasts.py  # Original forecast asset implementations
+    │   └── sandiego_epidemiology_testing_forecasts.py  # Shared settings and helpers (S3, Netlify, Airtable, GitHub, Slack), testing forecast assets
     ├── resources/
     │   ├── resilientsims.py                    # ResilientSIMS API client
     │   └── resilientllm.py                    # ResilientLLM API client

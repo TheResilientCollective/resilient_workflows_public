@@ -19,7 +19,7 @@ from . import assets as assets_pkg
 from .resources.resilientsims import ResilientSimsResource
 from .resources.resilientllm import ResilientLLMResource
 from .source_assets import all_source_assets
-from .assets.sandiego_epidemiology_forecasts import send_email
+from .assets.sandiego_epidemiology_testing_forecasts import send_email
 
 # Same base URL the Slack failure sensor uses for its "View in Dagster UI" button.
 WEBSERVER_BASE_URL = f'https://{os.environ.get("SCHED_HOSTNAME", "sched")}.{os.environ.get("HOST", "local")}/'

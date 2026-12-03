@@ -38,7 +38,7 @@ from dagster import (
 )
 
 from ..resources.resilientllm import LLMRunHandle
-from .sandiego_epidemiology_forecasts import (
+from .sandiego_epidemiology_testing_forecasts import (
     LLM_REQUEST_ASSET_KEY,
     SLACK_CHANNEL,
     LLMRunConfig,
@@ -192,7 +192,7 @@ def _materialized_runs(context: SensorEvaluationContext, default_report_id: str)
 def _notify_failure(context: SensorEvaluationContext, reason: str) -> None:
     logger = get_dagster_logger()
     text = (f":x: *ResilientLLM by-disease summary failed*\n{reason}\n"
-            "The San Diego forecast summary was not published. Re-materialize "
+            "The San Diego forecast AI GENERATED summary was not published. Re-materialize "
             f"`{LLM_REQUEST_ASSET_KEY.to_user_string()}` to request a new run.")
     try:
         context.resources.slack.get_client().chat_postMessage(channel=SLACK_CHANNEL, text=text)

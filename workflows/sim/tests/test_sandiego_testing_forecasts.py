@@ -2,8 +2,8 @@ import pandas as pd
 import pytest
 from minio.commonconfig import CopySource
 
-from sim.assets.sandiego_epidemiology_forecasts import FORECAST_BUCKET
 from sim.assets.sandiego_epidemiology_testing_forecasts import (
+    FORECAST_BUCKET,
     SANDIEGO_TESTING_FORECAST_LATEST_PATH,
     SIMULATOR_COLUMNS,
     copy_forecast_to_latest,
