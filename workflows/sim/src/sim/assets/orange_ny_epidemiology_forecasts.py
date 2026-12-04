@@ -37,31 +37,36 @@ ORANGE_NY_OUTPUT_PATH = 'pathogens/orange_ny/ili/output'
 ORANGE_NY_API_RUN_PATH = os.environ.get("ORANGE_NY_API_RUN_PATH", "orange_ny/api_run/")
 ORANGE_NY_FORECAST_LATEST_PATH = "latest/epi/orange_ny/forecast"
 ORANGE_NY_EMAIL_TO = os.environ.get("ORANGE_NY_EMAIL_TO")
-SIMULATOR_DISEASES = ['COVID', 'FLU', 'RSV']
+SIMULATOR_DISEASES = ['COVID', 'FLU', 'RSV', 'ILI']
+SIMULATOR_METRICS = {'hospitalizations': 'weekly_admissions', 'ed_visits_cases': 'cases'}
 SIMULATOR_COLUMNS = ['disease_year', 'disease_week', 'epiweek_start', 'epiweek_end',
                      'cases', 'weekly_admissions', 'deaths']
 
 
 def to_simulator_frame(epi_df: pd.DataFrame) -> pd.DataFrame:
-    """Map one disease's validated epi-schema hospitalizations to the simulator input columns.
+    """Map one disease's validated epi-schema metrics to the simulator input columns.
 
-    Dates are snapped to CDC epiweeks. Orange County does not publish case or death counts,
-    so those columns are zero-filled as in the San Diego inputs.
+    Dates are snapped to CDC epiweeks. Metrics a disease does not publish (e.g. ILI has no
+    hospitalizations, COVID/FLU/RSV have no ed_visits_cases) are zero-filled, as are deaths.
     """
-    hosp = epi_df[epi_df['metric'] == 'hospitalizations'].copy()
-    weeks = hosp['date'].apply(lambda d: Week.fromdate(pd.to_datetime(d).date(), system='cdc'))
-    hosp['disease_year'] = weeks.apply(lambda w: w.year)
-    hosp['disease_week'] = weeks.apply(lambda w: w.week)
-    hosp['epiweek_start'] = weeks.apply(lambda w: w.startdate().strftime('%Y-%m-%d'))
-    hosp['epiweek_end'] = weeks.apply(lambda w: w.enddate().strftime('%Y-%m-%d'))
-    hosp['weekly_admissions'] = hosp['count'].astype(float)
-    # keep the last value if more than one row falls in the same epiweek
-    out = (hosp.sort_values('date')
-               .groupby(['disease_year', 'disease_week', 'epiweek_start', 'epiweek_end'], as_index=False)
-               .agg(weekly_admissions=('weekly_admissions', 'last')))
-    out['cases'] = 0.0
-    out['deaths'] = 0.0
-    return out[SIMULATOR_COLUMNS].sort_values(['disease_year', 'disease_week']).reset_index(drop=True)
+    metrics = epi_df[epi_df['metric'].isin(SIMULATOR_METRICS)].copy()
+    weeks = metrics['date'].apply(lambda d: Week.fromdate(pd.to_datetime(d).date(), system='cdc'))
+    metrics['disease_year'] = weeks.apply(lambda w: w.year)
+    metrics['disease_week'] = weeks.apply(lambda w: w.week)
+    metrics['epiweek_start'] = weeks.apply(lambda w: w.startdate().strftime('%Y-%m-%d'))
+    metrics['epiweek_end'] = weeks.apply(lambda w: w.enddate().strftime('%Y-%m-%d'))
+    metrics['simulator_column'] = metrics['metric'].map(SIMULATOR_METRICS)
+    metrics['value'] = metrics['count'].astype(float)
+    # keep the last value if more than one row falls in the same epiweek and metric
+    wide = (metrics.sort_values('date')
+                   .groupby(['disease_year', 'disease_week', 'epiweek_start', 'epiweek_end', 'simulator_column'])['value']
+                   .last()
+                   .unstack('simulator_column')
+                   .reindex(columns=list(SIMULATOR_METRICS.values()))
+                   .fillna(0.0)
+                   .reset_index())
+    wide['deaths'] = 0.0
+    return wide[SIMULATOR_COLUMNS].sort_values(['disease_year', 'disease_week']).reset_index(drop=True)
 
 
 @asset(

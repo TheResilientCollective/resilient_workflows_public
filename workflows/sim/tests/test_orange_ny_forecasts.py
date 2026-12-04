@@ -94,6 +94,45 @@ def test_wednesday_and_saturday_in_same_epiweek_keep_last_value():
     assert out.iloc[0]['weekly_admissions'] == 5.0
 
 
+def test_ili_ed_visit_cases_map_to_cases_with_zero_admissions_and_deaths():
+    epi_df = _epi_rows([
+        ['OrangeNYILI', '2025-10-04', 'ILI', 'ed_visits_cases', 'actual', 40.0, None],
+        ['OrangeNYILI', '2025-10-11', 'ILI', 'ed_visits_cases', 'actual', 55.0, None],
+    ])
+
+    out = to_simulator_frame(epi_df)
+
+    assert list(out.columns) == SIMULATOR_COLUMNS
+    assert list(out['cases']) == [40.0, 55.0]
+    assert list(out['weekly_admissions']) == [0.0, 0.0]
+    assert list(out['deaths']) == [0.0, 0.0]
+    assert list(out['disease_week']) == [40, 41]
+
+
+def test_ili_combines_ed_visit_cases_with_hospitalizations_per_epiweek():
+    epi_df = _epi_rows([
+        ['OrangeNYILI', '2025-10-04', 'ILI', 'ed_visits_cases', 'actual', 40.0, None],
+        ['OrangeNYILI', '2025-10-04', 'ILI', 'hospitalizations', 'actual', 7.0, None],
+    ])
+
+    out = to_simulator_frame(epi_df)
+
+    assert len(out) == 1
+    assert out.iloc[0]['cases'] == 40.0
+    assert out.iloc[0]['weekly_admissions'] == 7.0
+
+
+def test_ili_without_rows_produces_empty_frame_with_simulator_columns():
+    epi_df = _epi_rows([
+        ['OrangeNYILI', '2025-10-04', 'ILI', 'ed_visits', 'actual', None, 0.02],
+    ])
+
+    out = to_simulator_frame(epi_df)
+
+    assert list(out.columns) == SIMULATOR_COLUMNS
+    assert len(out) == 0
+
+
 def test_latest_forecast_key_renames_influenza_to_flu_under_latest_path():
     key = latest_forecast_key('orange_ny/api_run/2025-10-04T10-00-00_run7/ForAirTable/Influenza_forecast.csv')
 
