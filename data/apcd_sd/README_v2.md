@@ -169,9 +169,18 @@ There is a test (`test_h2s_columns_exactly_legacy`) guarding this.
 Checklist before flipping `APCD_V2_PROMOTE`:
 1. ~~Backfill v2 and resolve the timestamp question~~ done.
 2. ~~Compare v2 vs legacy~~ done. ~~Pre-2024-09 history~~ imported (above). Dropped hours are deliberately **not** filled.
-3. Stop the legacy schedules `apcd_all`, `apcd_yearly_aggregation` (they would overwrite the same latest paths) and
-   decide what to do with `apcd_current`, `apcd/h2s_warnings`, `apcd/hs2_latest` (they read `apcd/current_apcd`, which depends on the offline feed).
-4. Flip the flag, materialize `yearly_h2s` for each year and `all`, then run `modeldata_h2s` and check its row counts.
+3. ~~Stop the legacy schedules~~ done in code (2026-12-05): `apcd_current`, `apcd_all` and `apcd_yearly_aggregation` are no longer
+   registered in `tijuana/definitions.py` (the legacy feed returns HTTP 503; after promotion the latter two would overwrite the
+   promoted `latest/` files). The assets and schedule definitions are still in `assets/sd_apcd.py`; re-add to `all_schedules` to revert.
+   **Schedules in this repo have no `default_status`, so they are STOPPED unless switched on in the Dagster UI.** Consequences:
+   - after deploying, the removed legacy schedules disappear from the UI; nothing else needs toggling for them;
+   - **the four v2 schedules do not run until someone turns them on in the UI** (or we set `default_status=RUNNING`);
+   - legacy `apcd/h2s_warnings` (Slack H2S alerts) and `apcd/hs2_latest` have nothing to trigger them (already true while the
+     feed is down). Port the alerts to v2 `current` (step 5) before relying on them again.
+   Still to decide: legacy `apcd/daily_raw_download` is a daily-partitioned asset with `AutomationCondition.eager()`; if the
+   automation sensor is on it will try the dead URL each day. Not touched here.
+4. Add `AssetKey(["apcd_v2","yearly_h2s"])` to the `deps` of HYSPLIT `modeldata_h2s` (it currently depends on legacy
+   `apcd/yearly_aggregated_h2s`, which will no longer update), flip the flag, materialize `yearly_h2s` for each year and `all`, then run `modeldata_h2s` and check its row counts.
 5. Port the Slack warnings to v2 `current` (or re-point `apcd/h2s_warnings`).
 6. Remove legacy `daily_raw_download`, `day`, `files_root`, `process_csv_files` once nothing depends on them.
 

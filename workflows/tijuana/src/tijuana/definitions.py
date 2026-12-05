@@ -38,10 +38,12 @@ asset_checks = [
     assets_pkg.sd_complaints_astronomical_day_check,
 ]
 
+# Legacy APCD schedules (apcd_current, apcd_all, apcd_yearly_aggregation) are intentionally NOT registered:
+# their source (jtimmer.digitalspacemail17.net) is offline (HTTP 503), and after the v2 cutover they would overwrite
+# latest/tijuana/sd_apcd_air/{h2s,h2s_all} from the stale raw archive. The v2 schedules replace them.
+# The legacy assets and schedule definitions remain in assets/sd_apcd.py; re-add them here to revert.
 all_schedules = [
     assets_pkg.beach_waterquality_schedule,
-    assets_pkg.apcd_current_schedule,
-    assets_pkg.apcd_all_schedule,
     assets_pkg.streamflow_all_schedule,
     assets_pkg.streamflow_yearly_schedule,
     assets_pkg.weather_all_schedule,
@@ -54,7 +56,6 @@ all_schedules = [
     assets_pkg.effluent_flow_yearly_schedule,
     assets_pkg.influent_flow_current_schedule,
     assets_pkg.influent_flow_yearly_schedule,
-    assets_pkg.apcd_yearly_schedule,
     assets_pkg.apcd_v2_current_schedule,
     assets_pkg.apcd_v2_monthly_schedule,
     assets_pkg.apcd_v2_yearly_schedule,
