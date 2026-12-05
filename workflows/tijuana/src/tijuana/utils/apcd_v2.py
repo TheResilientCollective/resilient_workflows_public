@@ -11,7 +11,8 @@ Observed behaviour (2026-12):
   * one parameter and one station per call, ~3-5 s per call
   * hourly rows: Date_Time ('YYYY-MM-DD HH:00:00.0'), Value, Units, Lat, Long, final_data ...
   * HTTP 204 and an empty body when there is no data
-  * results are silently truncated at 10,000 rows (so never ask for more than ~1 year)
+  * results are silently truncated at 10,000 rows; the interface itself allows at most 185 days
+    per request (enforced in fetch_apcd; we pull one month at a time)
   * history starts ~2024-10-07
   * on DST-transition days the hour labels are unreliable (spring forward gives
     00,01,03,03,04...) but the 24 rows per day are in order.
@@ -30,6 +31,7 @@ import requests
 BASE_URL = "https://www.sdapcd.org/bin/apcdsd/apcd-air-data"
 JOB_TIME_URL = "https://www.sdapcd.org/content/dam/sdapcd/apcdairjobtime.json"
 ROW_CAP = 10_000
+MAX_DAYS = 185  # the sdapcd.org interface only allows 185 days per request
 USER_AGENT = ("Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) "
               "Chrome/141.0.0.0 Safari/537.36 python-requests (UCSD-Resilient-Environmental-Monitoring)")
 LOCAL_TZ = "America/Los_Angeles"
@@ -106,6 +108,10 @@ def fetch_apcd(session: requests.Session, parameter: int, station: str,
                timeout: int = 120) -> list[dict]:
     """One station/parameter/date-range call. 204 -> []. Raises on truncation or bad payload."""
     params = {"parameter": parameter, "station": station, "fromDate": from_date, "toDate": to_date}
+    span = (pd.Timestamp(to_date) - pd.Timestamp(from_date)).days + 1
+    if span < 1 or span > MAX_DAYS:
+        raise ValueError(f"date range {from_date}..{to_date} spans {span} days; "
+                         f"APCD allows 1..{MAX_DAYS} days per request")
     last_err: Exception | None = None
     for attempt in range(1, retries + 1):
         try:
@@ -218,3 +224,58 @@ def to_h2s(all_df: pd.DataFrame) -> pd.DataFrame:
     h2s = all_df[all_df["Parameter"] == H2S_LABEL].copy()
     h2s["level"] = h2s["Result"].apply(h2s_guidance)
     return h2s[LEGACY_H2S_COLUMNS].reset_index(drop=True)
+
+
+# ---- legacy archive import -----------------------------------------------------------------
+IMPORT_COLUMNS = None  # set below (normalize columns + source)
+SOURCE_FEED = "sdapcd_endpoint"
+SOURCE_LEGACY = "legacy_archive"
+_SITE_BY_NAME = {v["SiteName"]: k for k, v in STATIONS.items()}
+
+
+def legacy_to_v2(legacy: pd.DataFrame, cutoffs: dict, coords: dict) -> pd.DataFrame:
+    """Convert rows parsed from the legacy archive into the v2 monthly schema.
+
+    legacy:  output of the legacy ``process_csv_files`` (Parameter, Site Name, Date with time, Result,
+             Qualifier, Original Value)
+    cutoffs: SiteName -> UTC Timestamp of the first row the endpoint serves for that site; legacy rows at or
+             after it are skipped (the endpoint is authoritative where it has data). Missing site = no cutoff.
+    coords:  SiteName -> (lat, long)
+    Only the configured H2S stations are kept, matching TARGETS.
+    """
+    cols = list(normalize([]).columns) + ["source"]
+    if legacy is None or legacy.empty:
+        return pd.DataFrame(columns=cols)
+    df = legacy[(legacy["Parameter"] == H2S_LABEL) & (legacy["Site Name"].isin(_SITE_BY_NAME))].copy()
+    if df.empty:
+        return pd.DataFrame(columns=cols)
+    t = pd.to_datetime(df["Date with time"], utc=True)
+    keep = pd.Series(True, index=df.index)
+    for site, cut in cutoffs.items():
+        keep &= ~((df["Site Name"] == site) & (t >= cut))
+    df, t = df[keep], t[keep]
+    if df.empty:
+        return pd.DataFrame(columns=cols)
+    site_id = df["Site Name"].map(_SITE_BY_NAME)
+    out = pd.DataFrame({
+        "Parameter": H2S_LABEL,
+        "Site Name": df["Site Name"],
+        "Date with time": t.dt.tz_convert(LOCAL_TZ).map(lambda x: x.isoformat()),
+        "Result": pd.to_numeric(df["Result"], errors="coerce"),
+        "Qualifier": df["Qualifier"].fillna(""),
+        "Original Value": df["Original Value"].fillna("").astype(str),
+        "Icons": df.get("Icons", ""),
+        "SiteName": df["Site Name"],
+        "LongName": site_id.map(lambda s: STATIONS[s]["LongName"]),
+        "AgencyName": AGENCY,
+        "Latitude": df["Site Name"].map(lambda n: coords.get(n, (None, None))[0]),
+        "Longitude": df["Site Name"].map(lambda n: coords.get(n, (None, None))[1]),
+        "Units": "Parts per billion",
+        "final_data": pd.NA,
+        "time_quality": "legacy",
+        "Date_Time": "",
+        "site_id": site_id,
+        "source": SOURCE_LEGACY,
+    })
+    out = out.drop_duplicates(subset=["site_id", "Parameter", "Date with time"], keep="last")
+    return out.sort_values(["Site Name", "Date with time"]).reset_index(drop=True)[cols]
