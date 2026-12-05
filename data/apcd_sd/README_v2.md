@@ -172,13 +172,19 @@ Checklist before flipping `APCD_V2_PROMOTE`:
 3. ~~Stop the legacy schedules~~ done in code (2026-12-05): `apcd_current`, `apcd_all` and `apcd_yearly_aggregation` are no longer
    registered in `tijuana/definitions.py` (the legacy feed returns HTTP 503; after promotion the latter two would overwrite the
    promoted `latest/` files). The assets and schedule definitions are still in `assets/sd_apcd.py`; re-add to `all_schedules` to revert.
-   **Schedules in this repo have no `default_status`, so they are STOPPED unless switched on in the Dagster UI.** Consequences:
-   - after deploying, the removed legacy schedules disappear from the UI; nothing else needs toggling for them;
-   - **the four v2 schedules do not run until someone turns them on in the UI** (or we set `default_status=RUNNING`);
+   Schedules in this repo normally have no `default_status`, so they are STOPPED unless switched on in the Dagster UI
+   (that is how the legacy ones were running). The four **v2 schedules are set to `default_status=RUNNING`** (2026-12-05),
+   so they start on deploy. They only write under `tijuana/sd_apcd_air_v2` (promotion stays off unless `APCD_V2_PROMOTE=true`).
+   Their ticks use `context.scheduled_execution_time`, not wall-clock now. After deploying: the removed legacy schedules
+   disappear from the UI; the v2 ones should show as running (if a schedule was previously toggled in the UI, the UI state wins).
    - legacy `apcd/h2s_warnings` (Slack H2S alerts) and `apcd/hs2_latest` have nothing to trigger them (already true while the
      feed is down). Port the alerts to v2 `current` (step 5) before relying on them again.
-   Still to decide: legacy `apcd/daily_raw_download` is a daily-partitioned asset with `AutomationCondition.eager()`; if the
-   automation sensor is on it will try the dead URL each day. Not touched here.
+   - legacy `apcd/daily_raw_download` no longer has `AutomationCondition.eager()` (it requested a run per new daily partition
+     against the dead URL). **Still eager and still a risk at promotion:** `apcd/yearly_aggregated_all` (yearly root: a new
+     partition on 2027-01-01 triggers it) -> `apcd/yearly_aggregated_h2s` -> `apcd/h2s_all`, which writes
+     `latest/tijuana/sd_apcd_air/h2s_all` from the *legacy* yearly files and would overwrite a promoted v2 `h2s_all`.
+     Also `subset_h2s_s02` (writes `latest/.../h2s/apcd_h2s_latest.*`), `h2s_warnings`, `hs2_latest`, `locations`.
+     Remove their automation conditions before (or when) flipping `APCD_V2_PROMOTE`.
 4. Add `AssetKey(["apcd_v2","yearly_h2s"])` to the `deps` of HYSPLIT `modeldata_h2s` (it currently depends on legacy
    `apcd/yearly_aggregated_h2s`, which will no longer update), flip the flag, materialize `yearly_h2s` for each year and `all`, then run `modeldata_h2s` and check its row counts.
 5. Port the Slack warnings to v2 `current` (or re-point `apcd/h2s_warnings`).

@@ -18,7 +18,7 @@ from zoneinfo import ZoneInfo
 
 import geopandas as gpd
 import pandas as pd
-from dagster import (asset, AssetIn, get_dagster_logger, AssetKey, AutomationCondition, MonthlyPartitionsDefinition,
+from dagster import (asset, AssetIn, DefaultScheduleStatus, get_dagster_logger, AssetKey, AutomationCondition, MonthlyPartitionsDefinition,
                      TimeWindowPartitionsDefinition, define_asset_job, schedule, RunRequest,
                      AssetCheckResult, asset_check)
 from resilient_core.utils import store_assets
@@ -221,12 +221,19 @@ def v2_current_freshness_check(current: pd.DataFrame):
                             metadata={"newest": str(newest), "age": str(age)})
 
 
+def _tick_time(context) -> datetime:
+    """The schedule tick's own time in Pacific (not wall-clock now), so delayed/replayed ticks pick the right period."""
+    t = context.scheduled_execution_time or datetime.now(ZoneInfo("UTC"))
+    return t.astimezone(ZoneInfo(v2.LOCAL_TZ))
+
+
 apcd_v2_current_job = define_asset_job("apcd_v2_current", selection=[AssetKey(["apcd_v2", "current"])])
 
 
 # The source refreshes around :28 past the hour
 @schedule(job=apcd_v2_current_job, cron_schedule="40 * * * *", name="apcd_v2_current",
-          execution_timezone="America/Los_Angeles")
+          execution_timezone="America/Los_Angeles",
+          default_status=DefaultScheduleStatus.RUNNING)
 def apcd_v2_current_schedule(context):
     return RunRequest()
 
@@ -236,10 +243,11 @@ apcd_v2_monthly_job = define_asset_job(
 
 
 @schedule(job=apcd_v2_monthly_job, cron_schedule="15 3 * * *", name="apcd_v2_monthly",
-          execution_timezone="America/Los_Angeles")
+          execution_timezone="America/Los_Angeles",
+          default_status=DefaultScheduleStatus.RUNNING)
 def apcd_v2_monthly_schedule(context):
     """Daily: refresh the current month, and the previous month for the first week (late validation)."""
-    now = datetime.now(ZoneInfo(v2.LOCAL_TZ))
+    now = _tick_time(context)
     keys = [now.replace(day=1).strftime("%Y-%m-%d")]
     if now.day <= 7:
         keys.append((now.replace(day=1) - timedelta(days=1)).replace(day=1).strftime("%Y-%m-%d"))
@@ -252,16 +260,18 @@ apcd_v2_aggregate_job = define_asset_job(
 
 
 @schedule(job=apcd_v2_aggregate_job, cron_schedule="45 3 * * *", name="apcd_v2_yearly",
-          execution_timezone="America/Los_Angeles")
+          execution_timezone="America/Los_Angeles",
+          default_status=DefaultScheduleStatus.RUNNING)
 def apcd_v2_yearly_schedule(context):
-    year = datetime.now(ZoneInfo(v2.LOCAL_TZ)).year
-    return RunRequest(partition_key=str(year), run_key=f"v2-yearly-{year}-{datetime.now():%Y%m%d}")
+    now = _tick_time(context)
+    return RunRequest(partition_key=str(now.year), run_key=f"v2-yearly-{now.year}-{now:%Y%m%d}")
 
 
 apcd_v2_all_job = define_asset_job("apcd_v2_all", selection=[AssetKey(["apcd_v2", "all"])])
 
 
 @schedule(job=apcd_v2_all_job, cron_schedule="15 4 * * *", name="apcd_v2_all",
-          execution_timezone="America/Los_Angeles")
+          execution_timezone="America/Los_Angeles",
+          default_status=DefaultScheduleStatus.RUNNING)
 def apcd_v2_all_schedule(context):
     return RunRequest()

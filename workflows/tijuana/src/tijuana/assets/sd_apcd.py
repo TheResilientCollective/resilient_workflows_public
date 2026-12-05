@@ -434,7 +434,8 @@ def get_oneday(context, ) -> pd.DataFrame:
 @asset(group_name="tijuana", key_prefix="apcd",
        name="daily_raw_download", required_resource_keys={"s3"},
        partitions_def=daily_apcd_partitions,
-       automation_condition=AutomationCondition.eager()
+       # No automation: the source (jtimmer.digitalspacemail17.net) is offline (HTTP 503), and eager() on a
+       # daily-partitioned root asset requested a run for every new day. Superseded by apcd_v2/monthly_raw.
        )
 def get_daily_raw_csv(context) -> str:
     """
