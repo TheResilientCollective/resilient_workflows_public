@@ -140,8 +140,11 @@ feed starts (those sensors came online later), so there is nothing to import for
 | `h2s_all` columns | exactly the legacy set |
 | Remaining gap | **2026-01-08 → 2026-01-30** (548 h) at all three stations: it is in the endpoint and the legacy archive has nothing for it either |
 
-Not imported (a choice, not a limitation): the ~35 hours since 2024-10 that legacy has and the feed dropped (Mar/Apr 2026),
-and legacy pollutants/stations other than H2S at the three sites.
+Not imported, by decision (2026-12-05): the 33 hours in Mar/Apr 2026 that the legacy archive has and the endpoint dropped,
+and legacy pollutants/stations other than H2S at the three sites. **Do not gap-fill from legacy**: v2 is the endpoint's
+record after its start date. The dropped hours (27 real values, 6 `M`) are:
+Mar 4 19:00 (all 3 sites); Mar 23 22:00-23:00 and Mar 24 00:00-02:00, 04:00-06:00 (Imperial Beach and San Ysidro; Nestor `M`);
+Apr 8 13:00, Apr 20 12:00, Apr 22 09:00 (all 3 sites). Times are Pacific wall clock. None exceeded 19.1 ppb.
 
 **Bug found while doing this:** `_read_monthly` read each monthly CSV with its own type inference, so numeric-only months
 gave a float `Original Value` and months containing `M` or `.9` gave strings; concatenated, the mixed column could not be
@@ -165,7 +168,7 @@ There is a test (`test_h2s_columns_exactly_legacy`) guarding this.
 
 Checklist before flipping `APCD_V2_PROMOTE`:
 1. ~~Backfill v2 and resolve the timestamp question~~ done.
-2. ~~Compare v2 vs legacy~~ done. ~~Pre-2024-09 history~~ imported (above). Still open: whether to fill the ~35 hours the feed dropped.
+2. ~~Compare v2 vs legacy~~ done. ~~Pre-2024-09 history~~ imported (above). Dropped hours are deliberately **not** filled.
 3. Stop the legacy schedules `apcd_all`, `apcd_yearly_aggregation` (they would overwrite the same latest paths) and
    decide what to do with `apcd_current`, `apcd/h2s_warnings`, `apcd/hs2_latest` (they read `apcd/current_apcd`, which depends on the offline feed).
 4. Flip the flag, materialize `yearly_h2s` for each year and `all`, then run `modeldata_h2s` and check its row counts.
