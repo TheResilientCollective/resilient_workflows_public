@@ -34,7 +34,7 @@ Other useful URLs:
 | One station and one parameter per call, ~3–5 s each | Pull per station, monthly; ~10 s per month for 3 stations |
 | **Silent 10,000-row cap** (a 2-year request returned exactly 10,000 rows ending 2025-11-28) | `fetch_apcd` raises if a response has >= 10,000 rows. Monthly pulls never get near it |
 | HTTP 204 + empty body when there is no data | Treated as `[]`. A 5xx with an empty body is an error (there was a bug here, covered by a test) |
-| History starts ~2024-10-07 (June 2024 and earlier = 204) | Partitions start 2024-10 (`APCD_V2_EARLIEST`) |
+| History depth differs per station: San Ysidro from ~2024-09-12, Nestor ~2024-10-07, Imperial Beach ~2024-12-24; nothing earlier (204) | Partitions start 2024-09 (`APCD_V2_EARLIEST`) |
 | Source has genuine gaps (March 2026: 1, 3 and 5 hours missing on Mar 4, 23, 24; Nestor has many null values) | Not repaired. Null `Value` is kept as null |
 | `final_data` was 0 on every row of a recent month | Meaning unknown (provisional vs validated?). Kept as a column; the monthly schedule re-pulls the previous month for the first 7 days in case values get revised |
 | Dropdown says H2S units are "Parts per million"; the data rows say "Parts per billion" | Data rows win; thresholds in `h2s_guidance` are ppb |
@@ -54,16 +54,15 @@ To add a station/pollutant: add the pair to `TARGETS` and, for a new pollutant, 
 (SO2 `42401`, ozone `44201` are already mapped; El Cajon stations `0003`, `1018`, `1022` carry SO2/ozone/PM).
 Parameter codes and which stations carry them are in the dropdown JSON.
 
-## Timestamps — OPEN QUESTION, verify before cutover
+## Timestamps — verified
 
 Legacy `process_csv_files` took the hour columns as Pacific *standard* time and added `dst()` so the ISO string
-carried the local offset. v2 defaults to the same (`APCD_V2_TIME_MODE=lst`): hour N of date D =
-D + N hours at UTC-8, written as an ISO string in `America/Los_Angeles` (so a summer hour 0 shows `01:00-07:00`).
-`APCD_V2_TIME_MODE=local` treats the labels as wall-clock time instead.
+carried the local offset. v2 does the same (`APCD_V2_TIME_MODE=lst`, the default): hour N of date D = D + N hours at
+UTC-8, written as an ISO string in `America/Los_Angeles` (a summer hour 0 shows `01:00-07:00`).
+`APCD_V2_TIME_MODE=local` (wall-clock labels) exists but is **not** what the feed does.
 
-We have **not** confirmed which convention the new feed uses. To settle it, diff v2 against the legacy-derived
-data for an overlapping period (2024-10 → the date the archive went offline), ideally across a DST change and
-around a known H2S event, and look for a constant 1 h shift in summer.
+Verified 2026-12-05 against the legacy raw files (see "Legacy comparison"): at shift 0, 99.9% of 3,897 PDT rows and
+99.4% of 5,332 PST rows are equal; at ±1 h only ~12%. So the convention holds across DST.
 
 On days where a station/parameter has exactly 24 rows but the labels are not 0..23 (DST days), the hour is taken from
 row position instead of the label and `time_quality = dst_label_repaired`. Normal days are `ok`.
@@ -89,15 +88,39 @@ Asset keys use prefix `apcd_v2` (functions are named `v2_*` so they don't collid
 
 | Asset | Partitions | Schedule (America/Los_Angeles) |
 |---|---|---|
-| `apcd_v2/monthly_raw` | monthly from 2024-10 | `apcd_v2_monthly` daily 03:15: current month, plus previous month on days 1–7 |
+| `apcd_v2/monthly_raw` | monthly from 2024-09 (`end_offset=1`, so the in-progress month is a valid partition) | `apcd_v2_monthly` daily 03:15: current month, plus previous month on days 1–7 |
 | `apcd_v2/yearly_all` → `apcd_v2/yearly_h2s` | yearly | `apcd_v2_yearly` daily 03:45: current year |
 | `apcd_v2/all` (all + h2s_all) | none | `apcd_v2_all` daily 04:15 |
 | `apcd_v2/current` (+ freshness check, 3 h) | none | `apcd_v2_current` hourly at :40 (source refreshes ~:28) |
 
-Backfill: materialize `monthly_raw` for all partitions 2024-10 → now (~14 months x ~10 s), then `yearly_all`/`yearly_h2s` for 2024–2026, then `all`.
+Backfill: materialize `monthly_raw` for all partitions 2024-09 → now (~28 months x ~13 s), then `yearly_all`/`yearly_h2s` for 2024–2026, then `all`.
 
 Not ported to v2 (on purpose, to avoid duplicate alerts while both run): the Slack H2S warnings (`apcd/h2s_warnings`),
 `subset_h2s_s02` and the airnow `locations` asset. v2 takes lat/long from the feed.
+
+## Legacy comparison (2026-12-05)
+
+v2 backfilled for 2024-09 → 2026-12 (28 monthly partitions, 3 yearly, `all`); `APCD_V2_PROMOTE` off, nothing under
+`latest/` modified. Legacy baseline = every legacy raw daily file since 2024-10-01 parsed with the legacy
+`process_csv_files` (168 files, 9,740 H2S rows). Scripts were throwaway; the method is: join on (SiteName, UTC instant),
+compare `Result`, test time shifts.
+
+| Check | Result |
+|---|---|
+| Rows joined (non-null both sides) | 9,229; **99.6% equal** at shift 0 |
+| Timestamp convention | confirmed `lst` (see above) |
+| Months with legacy rows | 2024-10..12, 2025-12, 2026-02..06, 2026-08: all 99.8–100% equal except 2025-12 |
+| 2025-12 (85.9%) | 30 rows, all SAN YSIDRO on 2025-12-06: v2 is exactly **+0.1 ppb** on every differing hour. Looks like a later revision at the source; other sites that day match. Unexplained, low impact |
+| Legacy rows absent from v2 | 41 since 2024-10 (Mar 4/23/24 and Apr 8/20/22 2026): ~35 carry real numbers. The new feed **drops some hours legacy had**; ~6 are `M` (missing) |
+| v2 rows absent from legacy | thousands: the legacy raw archive has only **3 files for all of 2025** and 73 for 2026, so v2 fills a large hole |
+| Pre-feed history | legacy raw has 365 files (2023) + 366 (2024) but the endpoint has nothing before 2024-09-12 |
+
+Qualifiers: legacy `Original Value` has `M` (455 rows) and one `P`; v2 gives null `Value` instead, and has no qualifier.
+
+**Implication for cutover:** v2 `h2s_all` / yearly outputs start 2024-09 and so *do not contain 2023 – Sep 2024*, which
+exists only in the legacy archive/outputs. Promotion does not delete the legacy `latest/.../h2s/apcd_h2s_2023.*` and
+`..._2024.*` files, so HYSPLIT's `h2s/*.parquet` glob would still read them, but v2's `h2s_all` would be shorter than the
+legacy one. Decide whether to import legacy 2023 – 2024-09 into the v2 monthly files (one-off), or keep legacy for that range.
 
 ## Cutover to `latest/tijuana/sd_apcd_air`
 
@@ -116,8 +139,8 @@ Extra feed fields (`Units`, `final_data`, `time_quality`, `site_id`, `Date_Time`
 There is a test (`test_h2s_columns_exactly_legacy`) guarding this.
 
 Checklist before flipping `APCD_V2_PROMOTE`:
-1. Backfill v2 and resolve the timestamp question above.
-2. Compare v2 vs legacy H2S for the overlap (row counts per site/month, values, hour alignment).
+1. ~~Backfill v2 and resolve the timestamp question~~ done.
+2. ~~Compare v2 vs legacy~~ done (above). Still decide how to handle pre-2024-09 history and the dropped hours.
 3. Stop the legacy schedules `apcd_all`, `apcd_yearly_aggregation` (they would overwrite the same latest paths) and
    decide what to do with `apcd_current`, `apcd/h2s_warnings`, `apcd/hs2_latest` (they read `apcd/current_apcd`, which depends on the offline feed).
 4. Flip the flag, materialize `yearly_h2s` for each year and `all`, then run `modeldata_h2s` and check its row counts.
@@ -127,4 +150,4 @@ Checklist before flipping `APCD_V2_PROMOTE`:
 ## Known gaps / follow-ups
 - `tijuana/pyproject.toml` does not declare `duckdb`, though `hysplit_forecasting.py` imports it (works under `uv sync --all-packages`).
 - No S3-backed test of the assets yet; unit tests cover fetch/normalize/H2S schema only.
-- `final_data` semantics and the timestamp convention are unverified (above).
+- `final_data` was 0 on every row seen; semantics unknown. The +0.1 revision on 2025-12-06 suggests values can change after the fact.

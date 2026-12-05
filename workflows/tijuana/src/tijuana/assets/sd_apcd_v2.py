@@ -26,10 +26,11 @@ from resilient_core.utils.constants import ICONS
 
 from ..utils import apcd_v2 as v2
 
-START = os.environ.get("APCD_V2_EARLIEST", "2024-10-01")
-monthly_partitions = MonthlyPartitionsDefinition(start_date=START)
+START = os.environ.get("APCD_V2_EARLIEST", "2024-09-01")
+monthly_partitions = MonthlyPartitionsDefinition(start_date=START, end_offset=1)  # include the in-progress month
 yearly_partitions = TimeWindowPartitionsDefinition(
-    start=datetime.fromisoformat(START).replace(month=1, day=1), fmt="%Y", cron_schedule="@yearly")
+    start=datetime.fromisoformat(START).replace(month=1, day=1), fmt="%Y", cron_schedule="@yearly",
+    end_offset=1)  # include the in-progress year
 
 SOURCE_URL = "https://www.sdapcd.org/content/sdapcd/apcd-air-data.html"
 DESC = "Air quality data from the San Diego Air Pollution Control District Air Quality Monitoring Sites"
