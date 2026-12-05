@@ -18,6 +18,12 @@ from .sd_apcd import (
     get_daily_raw_csv,
     h2s_all
 )
+from .sd_apcd_v2 import (
+    v2_monthly_raw, v2_yearly_all, v2_yearly_h2s, v2_all, v2_current,
+    v2_current_freshness_check,
+    apcd_v2_current_schedule, apcd_v2_monthly_schedule,
+    apcd_v2_yearly_schedule, apcd_v2_all_schedule,
+)
 from .beach_monitoring import (beachwatch_year, beachwatch_analyses_daily,
                                beach_waterquality_schedule, get_sdbeachinfo_status,
                                beachwatch_closure_schedule,

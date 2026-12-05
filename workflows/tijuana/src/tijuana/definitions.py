@@ -27,6 +27,7 @@ all_assets = all_assets + assets_pkg.yearly_assets()
 asset_checks = [
     assets_pkg.sd_complaints_freshness_check,
     assets_pkg.current_freshness_check,
+    assets_pkg.v2_current_freshness_check,
     assets_pkg.synoptic_recent_freshness_check,
     assets_pkg.effluent_flow_freshness_check,
     assets_pkg.influent_flow_freshness_check,
@@ -54,6 +55,10 @@ all_schedules = [
     assets_pkg.influent_flow_current_schedule,
     assets_pkg.influent_flow_yearly_schedule,
     assets_pkg.apcd_yearly_schedule,
+    assets_pkg.apcd_v2_current_schedule,
+    assets_pkg.apcd_v2_monthly_schedule,
+    assets_pkg.apcd_v2_yearly_schedule,
+    assets_pkg.apcd_v2_all_schedule,
     assets_pkg.wind_grid_schedule,
 ]
 
