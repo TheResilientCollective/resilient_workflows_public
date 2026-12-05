@@ -181,7 +181,10 @@ adapters above that would be a second writer (and would add an in-progress `apcd
 reducing v2 frames to the legacy columns (`apcd_v2.to_legacy_columns`) and merging with `apcd/locations`.
 
 ### Behaviour changes to know about before deploying
-1. **Scope shrinks to what v2 pulls.** The old feed carried every pollutant at every site; v2 pulls only `TARGETS`
+1. **Scope is H2S only, by decision (2026-12-05).** The feed's station list (`apcdairdatadropdown.json`) has exactly three H2S
+   sensors (San Ysidro `1025`, Nestor `6504`, Imperial Beach `6505`), all configured, so v2 covers every H2S sensor. Other
+   pollutants/sites (ozone, SO2, PM, El Cajon...) are deliberately not pulled, and the `s02` output is retired.
+   (Original note:) **Scope shrinks to what v2 pulls.** The old feed carried every pollutant at every site; v2 pulls only `TARGETS`
    (H2S at Nestor, Imperial Beach, San Ysidro). So `output/current`, `output/all` and `lastvalue_h2s` now hold H2S at those three
    sites only, and `output/s02` stops updating (skipped, not failed). To restore other pollutants/sites, extend `apcd_v2.TARGETS`
    (and `PARAMETERS`), then re-run the v2 backfill.
