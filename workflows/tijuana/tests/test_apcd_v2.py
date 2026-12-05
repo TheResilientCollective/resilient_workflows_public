@@ -196,3 +196,13 @@ def test_legacy_import_empty_inputs():
     assert list(v2.legacy_to_v2(pd.DataFrame(), {}, COORDS).columns) == cols
     only_other = legacy_rows("EL CAJON LES", ["2024-09-30T00:00:00-07:00"], [1.0])
     assert v2.legacy_to_v2(only_other, {}, COORDS).empty
+
+
+def test_to_legacy_columns_drops_v2_only_and_location_columns():
+    df = v2.normalize(day("2026-12-03"))
+    df["aggregation_year"] = 2026
+    out = v2.to_legacy_columns(df, extra=("aggregation_year", "date_processed"))
+    assert list(out.columns) == v2.LEGACY_DATA_COLUMNS + ["aggregation_year"]   # date_processed absent -> skipped
+    for gone in ("SiteName", "LongName", "Latitude", "Longitude", "AgencyName", "site_id", "source", "Units"):
+        assert gone not in out.columns
+    assert len(out) == 24

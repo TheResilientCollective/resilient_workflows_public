@@ -279,3 +279,17 @@ def legacy_to_v2(legacy: pd.DataFrame, cutoffs: dict, coords: dict) -> pd.DataFr
     })
     out = out.drop_duplicates(subset=["site_id", "Parameter", "Date with time"], keep="last")
     return out.sort_values(["Site Name", "Date with time"]).reset_index(drop=True)[cols]
+
+
+def to_legacy_columns(df: pd.DataFrame, extra: Iterable[str] = ()) -> pd.DataFrame:
+    """Reduce a v2 frame to the columns the legacy ``process_csv_files`` produced (plus optional extras that exist).
+
+    The legacy assets (apcd/current_apcd, all_sd_airquality, yearly_aggregated_all) merge this with the AirNow
+    ``locations`` frame, which supplies SiteName/LongName/Latitude/Longitude/AgencyName, so those must not be duplicated.
+    """
+    cols = [c for c in [*LEGACY_DATA_COLUMNS, *extra] if c in df.columns]
+    out = df[cols].copy()
+    for c in LEGACY_DATA_COLUMNS:
+        if c not in out.columns:
+            out[c] = ""
+    return out[[*LEGACY_DATA_COLUMNS, *[c for c in cols if c not in LEGACY_DATA_COLUMNS]]]

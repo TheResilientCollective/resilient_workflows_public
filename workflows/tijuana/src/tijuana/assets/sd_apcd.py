@@ -33,6 +33,7 @@ import requests
 from urllib.request import urlopen
 from io import StringIO
 from resilient_core.utils import store_assets
+from ..utils import apcd_v2 as v2
 
 SITES_CSV= """LongName,SiteName,Latitude,Longitude,AgencyName
 Berry Elementary School,NESTOR - BES, 32.567097, -117.090656,San Diego APCD
@@ -53,7 +54,10 @@ cron_schedule = "@yearly"
 
 airnow_station_url = "https://s3-us-west-1.amazonaws.com//files.airnowtech.org/airnow/today/Monitoring_Site_Locations_V2.dat"
 
+# Legacy feed: OFFLINE (HTTP 503). Only used by the legacy helpers (files_root, daily_raw_download, test_*).
 base_url = 'http://jtimmer.digitalspacemail17.net/data/'
+# The legacy assets below now take their data from the apcd_v2/* assets (new sdapcd.org endpoint)
+apcd_page_url = 'https://www.sdapcd.org/content/sdapcd/apcd-air-data.html'
 current_file = 'current.CSV'
 pattern_file = 'yesterday_$filedate.CSV'
 
@@ -81,24 +85,22 @@ outputs = [
        name="current_apcd", required_resource_keys={"s3", "airtable"},
        ins={
            "locations": AssetIn(key=AssetKey([f"apcd", "locations"])),
-       }
+           # data now comes from the new sdapcd.org feed via apcd_v2/current (refreshed hourly at :40)
+           "v2_current": AssetIn(key=AssetKey(["apcd_v2", "current"])),
+       },
+       automation_condition=AutomationCondition.eager(),
   )
-def current(context, locations: gpd.GeoDataFrame) -> gpd.GeoDataFrame:
+def current(context, locations: gpd.GeoDataFrame, v2_current: pd.DataFrame) -> gpd.GeoDataFrame:
     name = 'current_apcd'
     description = '''Air Quality data for today and yesterday
         Data from San Diego Air Pollution Control District Air Quality Monitoring Sites
         '''
-    source_url = base_url
+    source_url = apcd_page_url
     metadata = store_assets.objectMetadata(name=name, description=description, source_url=source_url)
 
     s3_resource = context.resources.s3
-    # using two, since at 1 am, the previous day is not yet available during daylight savings
-    # this causes a missed midnight H2S event
-    yesterday = files_root(num_days=2)
-    # get_dagster_logger().info(f'yesteday {yesterday} ')
-    # filelist = yesterday.append(f'{base_url}{current_file}')
-    get_dagster_logger().info(f'current file paths {yesterday} ')
-    output_df = process_csv_files(yesterday)
+    # apcd_v2/current covers today and the previous two days (so the midnight H2S hour is never missed)
+    output_df = _from_v2(v2_current)
     if output_df.empty:
         raise Exception("No data for today")
     #output_csv = output_df.to_csv(index=False)
@@ -114,7 +116,7 @@ def current(context, locations: gpd.GeoDataFrame) -> gpd.GeoDataFrame:
     description = '''Air Quality data for H2S for the most recent sites. This is used mainly for locating active stations on the map
             Data from San Diego Air Pollution Control District Air Quality Monitoring Sites
             '''
-    source_url = base_url
+    source_url = apcd_page_url
     metadata = store_assets.objectMetadata(name=name, description=description, source_url=source_url)
 
     latest_h2s_df = output_gdf[output_gdf['Parameter'] == h2s_parameter]
@@ -189,7 +191,7 @@ def highh2s(context, current_apcd: gpd.GeoDataFrame):
 
                Data from San Diego Air Pollution Control District Air Quality Monitoring Sites
                '''
-    source_url = base_url
+    source_url = apcd_page_url
     metadata = store_assets.objectMetadata(name=name, description=description, source_url=source_url)
 
     s3_resource = context.resources.s3
@@ -263,7 +265,7 @@ def hs2_latest(context, current_apcd: gpd.GeoDataFrame):
 
                       Data from San Diego Air Pollution Control District Air Quality Monitoring Sites
                       '''
-    source_url = base_url
+    source_url = apcd_page_url
     metadata = store_assets.objectMetadata(name=name, description=description, source_url=source_url)
     h2s = current[current['Parameter'] == h2s_parameter]
     h2s['level'] = h2s['Result'].apply(lambda r: h2s_guidance(r))
@@ -277,7 +279,7 @@ def hs2_latest(context, current_apcd: gpd.GeoDataFrame):
 
                       Data from San Diego Air Pollution Control District Air Quality Monitoring Sites
                       '''
-    source_url = base_url
+    source_url = apcd_page_url
     metadata = store_assets.objectMetadata(name=name, description=description, source_url=source_url)
     last_gdf = h2s[h2s['Parameter'] == h2s_parameter]
     last_gdf.sort_values(by=['Site Name','Date with time' ], inplace=True)
@@ -292,121 +294,38 @@ def hs2_latest(context, current_apcd: gpd.GeoDataFrame):
 @asset(group_name="tijuana",key_prefix="apcd",
        name="all_sd_airquality", required_resource_keys={"s3", "airtable"},
        deps=[AssetKey(['apcd', 'locations'])],
+       ins={"v2_all": AssetIn(key=AssetKey(["apcd_v2", "all"]))},   # new sdapcd.org feed (+ imported legacy history)
+       automation_condition=AutomationCondition.eager(),
   )
-def apcd_all(context, ) -> pd.DataFrame:
+def apcd_all(context, v2_all: pd.DataFrame) -> pd.DataFrame:
+    """Current-year slice of apcd_v2/all in the legacy schema (as before: the legacy 'all' was the current year)."""
     name = 'all_sd_airquality'
     description = '''Air Quality Monitoring Site for all APCD locations
 
                           Data from San Diego Air Pollution Control District Air Quality Monitoring Sites
                           '''
-    source_url = base_url
+    source_url = apcd_page_url
     metadata = store_assets.objectMetadata(name=name, description=description, source_url=source_url)
-    # s3_resource = context.resources.s3
-    # #earliest = context.asset_partition_key_for_output()
-    # earliest=os.environ.get('APCD_EARLIEST','2024-10-02' )
-    # earliest_date=datetime.fromisoformat(earliest).replace(tzinfo=timezone(timedelta(hours=-7)))
-    # num_days = datetime.now(tz=ZoneInfo("America/Los_Angeles")) - earliest_date
-    # get_dagster_logger().info(f'days to get from {earliest_date} {num_days.days}' )
-    # file_paths = files_root(num_days=num_days.days)
-    # get_dagster_logger().info(f'file paths {file_paths} ' )
-    # # Process the files
-    # output_df = process_csv_files(file_paths)
-    #
-    # #output_df.to_csv( index=False)
-    # # filename = f'{s3_output_path}/all.csv'
-    # # s3_resource.putFile_text(data=output_df.to_csv( index=False), path=filename)
-    # filename = f'{s3_output_path}/all'
-    # store_assets.geodataframe_to_s3(output_df, filename, s3_resource, metadata=metadata )
-    # return output_df
-
     s3_resource = context.resources.s3
     logger = get_dagster_logger()
 
+    if v2_all is None or v2_all.empty:
+        raise Exception("apcd_v2/all is empty: nothing to aggregate")
+    year = datetime.now(tz=ZoneInfo("America/Los_Angeles")).year
+    local_year = pd.to_datetime(v2_all['Date with time'], utc=True).dt.tz_convert("America/Los_Angeles").dt.year
+    year_data = _from_v2(v2_all[local_year == year])
+    if year_data.empty:
+        raise Exception(f"apcd_v2/all has no rows for {year}")
+    year_data['aggregation_year'] = year
+    year_data['date_processed'] = datetime.now().isoformat()
+    logger.info(f"Aggregated {len(year_data)} rows for year {year} from apcd_v2/all")
 
-    year = datetime.now().year
-
-    logger.info(f"Processing year {year} for aggregation")
-
-    # List all files for the year
-    prefix = f"tijuana/sd_apcd_air/raw/{year}/"
-    #prefix = f'{s3_output_path}/all'
-    try:
-        objects = s3_resource.getClient().list_objects(
-            s3_resource.S3_BUCKET,
-            prefix=prefix,
-            recursive=True
-        )
-
-        file_paths = []
-        for obj in objects:
-            if obj.object_name.endswith('.CSV') or obj.object_name.endswith('.csv'):
-                file_paths.append(obj.object_name)
-
-        logger.info(f"Found {len(file_paths)} files for year {year}")
-
-        if not file_paths:
-            logger.warning(f"No files found for year {year}")
-            return pd.DataFrame()
-
-        # Create file URLs that process_csv_files can access
-        # We need to construct accessible URLs for the raw APCD files
-        file_urls = []
-
-        for file_path in sorted(file_paths):
-            file_url = s3_resource.publicUrl(file_path,bucket=s3_resource.S3_BUCKET)
-            file_urls.append(file_url)
-
-
-        if file_urls:
-            logger.info(f"Processing {len(file_urls)} files for year {year} using process_csv_files")
-
-            # Use the existing process_csv_files function to process the files
-            year_data = process_csv_files(file_urls)
-
-            # Add metadata columns to the processed data
-            year_data['aggregation_year'] = year
-            year_data['date_processed'] = datetime.now().isoformat()
-
-            logger.info(f"Aggregated {len(year_data)} rows for year {year} using process_csv_files")
-
-            # Upload yearly aggregated data
-            output_path = f"tijuana/sd_apcd_air/output/yearly/all/{year}"
-            output_name= f'apcd_all_{year}'
-            latest=f'apcd_all_{year}'
-            # Use store_assets to save in multiple formats
-            try:
-                store_assets.store_dataframe_to_s3(
-                    year_data,
-                    output_path,
-                    output_name,
-                    s3_resource,
-                    formats=['csv', 'parquet', 'geojson'],
-                    metadata=metadata
-                )
-                prefix = f'{s3_output_path}'
-                output_name= f'all'
-                store_assets.store_dataframe_to_s3(
-                    year_data,
-                    prefix,
-                    output_name,
-                    s3_resource,
-                    formats=['csv', 'parquet', 'geojson'],
-                    metadata=metadata
-                )
-                logger.info(f"✓ Successfully processed and uploaded data for year {year}")
-            except Exception as e:
-                logger.error(f"Failed to upload yearly aggregated data for year {year}: {e}")
-                raise e
-
-
-            return year_data
-        else:
-            logger.error(f"Failed to read any files for year {year}")
-            return pd.DataFrame()
-
-    except Exception as e:
-        logger.error(f"Failed to process year {year}: {e}")
-        return pd.DataFrame()
+    output_path = f"tijuana/sd_apcd_air/output/yearly/all/{year}"
+    store_assets.store_dataframe_to_s3(year_data, output_path, f'apcd_all_{year}', s3_resource,
+                                       formats=['csv', 'parquet', 'geojson'], metadata=metadata)
+    store_assets.store_dataframe_to_s3(year_data, f'{s3_output_path}', 'all', s3_resource,
+                                       formats=['csv', 'parquet', 'geojson'], metadata=metadata)
+    return year_data
 
 @asset(group_name="tijuana", key_prefix="apcd",
        name="day", required_resource_keys={"s3", "airtable"},
@@ -486,6 +405,13 @@ def get_daily_raw_csv(context) -> str:
         logger.error(f"Failed to store file {filename} to S3: {e}")
         raise e
 
+def _from_v2(df: pd.DataFrame, extra=()) -> pd.DataFrame:
+    """v2 frame -> the frame the legacy ``process_csv_files`` produced."""
+    out = v2.to_legacy_columns(df, extra)
+    out['Icons'] = ICONS['beach']
+    return out
+
+
 def generateLongName(row):
     get_dagster_logger().debug(f'LongName row: {row}')
     if ( pd.isna(row.get('LongName')) or row.get('LongName')==''):
@@ -538,7 +464,7 @@ def generate_apcd(context, all_sd_airquality: pd.DataFrame, locations: gpd.GeoDa
     name = 'subset_h2s_s02'
     description = '''H2S and SO2 subsets of the Air Quality Monitoring Data from San Diego Air Pollution Control District
                           '''
-    source_url = base_url
+    source_url = apcd_page_url
     metadata = store_assets.objectMetadata(name=name, description=description, source_url=source_url)
 
     interface_days = 30
@@ -566,20 +492,21 @@ def generate_apcd(context, all_sd_airquality: pd.DataFrame, locations: gpd.GeoDa
     #store_assets.geodataframe_to_s3(h2s, filename, s3_resource, metadata=metadata )
 
     so2 = output_gdf[output_gdf['Parameter'] == so2_parameter]
-    so2.to_csv(index=False)
     # filename = f'{s3_output_path}/s02.csv'
     # s3_resource.putFile_text(data=so2.to_csv(index=False), path=filename)
 
-    store_assets.store_dataframe_to_s3(
-        so2,
-        s3_output_path,
-        f's02',
-        s3_resource,
-        formats=['csv', 'parquet', 'geojson'],
-        metadata=metadata,
-        #enable_latest_path=True,
-        #latestdatasetpath='tijuana/sd_apcd_air/'
-    )
+    if so2.empty:
+        # the v2 feed only pulls the configured TARGETS (currently H2S); keep the last s02 files rather than fail
+        get_dagster_logger().warning('no SO2 rows in all_sd_airquality; s02 output not updated')
+    else:
+        store_assets.store_dataframe_to_s3(
+            so2,
+            s3_output_path,
+            f's02',
+            s3_resource,
+            formats=['csv', 'parquet', 'geojson'],
+            metadata=metadata,
+        )
     date_30 = (datetime.now() - timedelta(days=interface_days)).isoformat()
     last_30_df=output_gdf[output_gdf['Date with time']>date_30]
 
@@ -797,9 +724,10 @@ def apcd_yearly_schedule(context):
 @asset(group_name="tijuana", key_prefix="apcd",
        name="yearly_aggregated_all", required_resource_keys={"s3"},
        partitions_def=yearly_apcd_partitions,
+       ins={"v2_yearly_all": AssetIn(key=AssetKey(["apcd_v2", "yearly_all"]))},   # new sdapcd.org feed
        automation_condition=AutomationCondition.eager()
        )
-def yearly_aggregated_all(context) -> pd.DataFrame:
+def yearly_aggregated_all(context, v2_yearly_all: pd.DataFrame) -> pd.DataFrame:
     """
     Aggregate all APCD files by year from S3 raw data
 
@@ -812,109 +740,25 @@ def yearly_aggregated_all(context) -> pd.DataFrame:
     Data aggregated from daily San Diego Air Pollution Control District files.
     Contains all parameters and measurements for the entire year.
     '''
-    source_url = base_url
+    source_url = apcd_page_url
     metadata = store_assets.objectMetadata(name=name, description=description, source_url=source_url)
 
     s3_resource = context.resources.s3
     logger = get_dagster_logger()
+    year = int(context.asset_partition_key_for_output())
 
-    # Get the year from partition key
-    partition_key = context.asset_partition_key_for_output()
-    year = int(partition_key)
-
-    logger.info(f"Processing year {year} for aggregation")
-
-    # List all files for the year
-    prefix = f"tijuana/sd_apcd_air/raw/{year}/"
-
-    try:
-        objects = s3_resource.getClient().list_objects(
-            s3_resource.S3_BUCKET,
-            prefix=prefix,
-            recursive=True
-        )
-
-        file_paths = []
-        for obj in objects:
-            if obj.object_name.endswith('.CSV') or obj.object_name.endswith('.csv'):
-                file_paths.append(obj.object_name)
-
-        logger.info(f"Found {len(file_paths)} files for year {year}")
-
-        if not file_paths:
-            logger.warning(f"No files found for year {year}")
-            return pd.DataFrame()
-
-        # Create file URLs that process_csv_files can access
-        # We need to construct accessible URLs for the raw APCD files
-        file_urls = []
-
-        for file_path in sorted(file_paths):
-            # Get the filename from the S3 path
-            filename = file_path.split('/')[-1]
-
-            # Create a signed URL or public URL for the file if possible
-            # For now, we'll try to create a direct URL to the S3 file
-            try:
-                # If your S3 bucket is configured for public access, construct the URL
-                # Otherwise, you might need to create signed URLs
-                if hasattr(s3_resource, 'getFileUrl'):
-                    file_url = s3_resource.getFileUrl(file_path)
-                else:
-                    # Fallback: construct URL based on S3 configuration
-                    # This assumes public access or proper CORS configuration
-                    bucket_name = s3_resource.S3_BUCKET
-                    s3_address = s3_resource.S3_ADDRESS
-
-                    # Handle different S3 endpoint formats
-                    if s3_address.startswith('http'):
-                        file_url = f"{s3_address}/{bucket_name}/{file_path}"
-                    else:
-                        # Use HTTPS by default
-                        protocol = "https" if s3_resource.S3_USE_SSL else "http"
-                        file_url = f"{protocol}://{s3_address}/{bucket_name}/{file_path}"
-
-                file_urls.append(file_url)
-                logger.debug(f"Created URL for {filename}: {file_url}")
-
-            except Exception as e:
-                logger.warning(f"Could not create URL for {file_path}: {e}")
-                continue
-
-        if file_urls:
-            logger.info(f"Processing {len(file_urls)} files for year {year} using process_csv_files")
-
-            # Use the existing process_csv_files function to process the files
-            year_data = process_csv_files(file_urls)
-
-            # Add metadata columns to the processed data
-            year_data['aggregation_year'] = year
-            year_data['date_processed'] = datetime.now().isoformat()
-
-            logger.info(f"Aggregated {len(year_data)} rows for year {year} using process_csv_files")
-
-            # Upload yearly aggregated data
-            output_path = f"tijuana/sd_apcd_air/output/yearly/all/{year}"
-            output_name= f'apcd_all_{year}'
-            # Use store_assets to save in multiple formats
-            store_assets.store_dataframe_to_s3(
-                year_data,
-                output_path,
-                output_name,
-                s3_resource,
-                formats=['csv', 'parquet'],  # Note: parquet not implemented in store_assets yet
-                metadata=metadata
-            )
-
-            logger.info(f"✓ Successfully processed and uploaded data for year {year}")
-            return year_data
-        else:
-            logger.error(f"Failed to read any files for year {year}")
-            return pd.DataFrame()
-
-    except Exception as e:
-        logger.error(f"Failed to process year {year}: {e}")
+    if v2_yearly_all is None or v2_yearly_all.empty:
+        logger.warning(f"No apcd_v2/yearly_all data for year {year}")
         return pd.DataFrame()
+    year_data = _from_v2(v2_yearly_all, extra=('aggregation_year', 'date_processed'))
+    year_data['aggregation_year'] = year
+    year_data['date_processed'] = datetime.now().isoformat()
+    logger.info(f"Aggregated {len(year_data)} rows for year {year} from apcd_v2/yearly_all")
+
+    output_path = f"tijuana/sd_apcd_air/output/yearly/all/{year}"
+    store_assets.store_dataframe_to_s3(year_data, output_path, f'apcd_all_{year}', s3_resource,
+                                       formats=['csv', 'parquet'], metadata=metadata)
+    return year_data
 
 
 @asset(group_name="tijuana", key_prefix="apcd",
@@ -939,7 +783,7 @@ def yearly_aggregated_h2s(context, yearly_aggregated_all: pd.DataFrame, location
     Data filtered from yearly aggregated APCD data to include only H2S measurements.
     Contains H2S parameter data and measurements for the entire year.
     '''
-    source_url = base_url
+    source_url = apcd_page_url
     metadata = store_assets.objectMetadata(name=name, description=description, source_url=source_url)
 
     s3_resource = context.resources.s3
@@ -1016,7 +860,7 @@ def h2s_all(context) -> pd.DataFrame:
 
     Consolidated H2S measurements from all yearly aggregated APCD data.
     '''
-    source_url = base_url
+    source_url = apcd_page_url
     metadata = store_assets.objectMetadata(name=name, description=description, source_url=source_url)
 
     s3_resource = context.resources.s3

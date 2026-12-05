@@ -150,47 +150,60 @@ Apr 8 13:00, Apr 20 12:00, Apr 22 09:00 (all 3 sites). Times are Pacific wall cl
 gave a float `Original Value` and months containing `M` or `.9` gave strings; concatenated, the mixed column could not be
 written to parquet. Text-like columns are now read as strings.
 
-## Cutover to `latest/tijuana/sd_apcd_air`
+## Cutover: legacy assets now run on the v2 feed (2026-12-05)
 
-`APCD_V2_PROMOTE=true` makes `yearly_h2s` and `all` *also* write to the latest paths:
+The legacy `apcd/*` assets keep their keys, schemas, S3 paths and triggers, so everything downstream (HYSPLIT, the portal,
+Slack alerts) is untouched, but their data now comes from the v2 assets. **This is the promotion path.**
 
-- `latest/tijuana/sd_apcd_air/h2s/apcd_h2s_{YYYY}.*`  ← what HYSPLIT `modeldata_h2s` reads (`h2s/*.parquet`)
-- `latest/tijuana/sd_apcd_air/h2s_all/h2s_all.*`
+| Legacy asset | Now reads | Trigger | Writes (unchanged paths) |
+|---|---|---|---|
+| `apcd/current_apcd` | `apcd_v2/current` + `apcd/locations` | eager (v2 `current` refreshes hourly at :40) | `output/current`, `output/lastvalue_h2s` |
+| `apcd/h2s_warnings` (Slack) , `apcd/hs2_latest` | `apcd/current_apcd` (unchanged code) | eager | `output/warnings/h2s`, `output/hs2_current`, `hs2_lastday` |
+| `apcd/all_sd_airquality` | `apcd_v2/all` (current-year slice, as the legacy "all" was) | eager (v2 `all` runs daily 04:15) | `output/yearly/all/{year}`, `output/all` |
+| `apcd/subset_h2s_s02` | `all_sd_airquality` (unchanged); SO2 branch now skipped when empty | eager | `latest/.../h2s/apcd_h2s_latest.*`, `output/h2s_30days` |
+| `apcd/yearly_aggregated_all` | `apcd_v2/yearly_all` (same year) | eager | `output/yearly/all/{year}` |
+| `apcd/yearly_aggregated_h2s` -> `apcd/h2s_all` | unchanged code, fed by the above | eager | `latest/tijuana/sd_apcd_air/h2s/apcd_h2s_{year}.*`, `latest/.../h2s_all/` |
 
-(`LATEST_BASEPATH` env, default `latest`, is applied by `store_assets`.)
+HYSPLIT `modeldata_h2s` still depends on `apcd/yearly_aggregated_h2s` and reads `latest/tijuana/sd_apcd_air/h2s/*.parquet`,
+so it needs no change. The legacy yearly partitions exclude the in-progress year (as before): the current year reaches HYSPLIT
+through `apcd_h2s_latest`, and its `apcd_h2s_{year}` file appears when the year closes.
+`daily_raw_download` has no automation any more (dead source). Legacy schedules stay unregistered (they were what polled the dead feed).
+
+Tests: `tijuana/tests/test_apcd_legacy_adapters.py` runs the real legacy asset functions against a fake S3 and asserts the
+schemas, the output paths (incl. `latest/tijuana/sd_apcd_air/h2s/apcd_h2s_2025.parquet`) and the HYSPLIT column contract.
+
+**`APCD_V2_PROMOTE` is now redundant: leave it off.** It makes v2's own `yearly_h2s`/`all` also write to the latest paths; with the
+adapters above that would be a second writer (and would add an in-progress `apcd_h2s_{current year}` file the legacy flow doesn't).
 
 **Column contract.** HYSPLIT `modeldata_h2s` drops a fixed list of columns by name (`Original Value`, `Icons`, `level`,
 `Parameter`, `LongName`, `Site Name`, `Latitude`, `Longitude`, `AgencyName`) and reads `SiteName`, `Result`, `Qualifier`,
-`Date with time`; a missing one is a `KeyError`, an extra one leaks into the model frame. So the v2 H2S outputs carry
-exactly the legacy yearly-h2s columns (`apcd_v2.LEGACY_H2S_COLUMNS` + `geometry`, `aggregation_year`, `date_processed`).
-Extra feed fields (`Units`, `final_data`, `time_quality`, `site_id`, `Date_Time`) exist only in the `all` outputs.
-There is a test (`test_h2s_columns_exactly_legacy`) guarding this.
+`Date with time`; a missing one is a `KeyError`, an extra one leaks into the model frame. The legacy assets produce it by
+reducing v2 frames to the legacy columns (`apcd_v2.to_legacy_columns`) and merging with `apcd/locations`.
 
-Checklist before flipping `APCD_V2_PROMOTE`:
-1. ~~Backfill v2 and resolve the timestamp question~~ done.
-2. ~~Compare v2 vs legacy~~ done. ~~Pre-2024-09 history~~ imported (above). Dropped hours are deliberately **not** filled.
-3. ~~Stop the legacy schedules~~ done in code (2026-12-05): `apcd_current`, `apcd_all` and `apcd_yearly_aggregation` are no longer
-   registered in `tijuana/definitions.py` (the legacy feed returns HTTP 503; after promotion the latter two would overwrite the
-   promoted `latest/` files). The assets and schedule definitions are still in `assets/sd_apcd.py`; re-add to `all_schedules` to revert.
-   Schedules in this repo normally have no `default_status`, so they are STOPPED unless switched on in the Dagster UI
-   (that is how the legacy ones were running). The four **v2 schedules are set to `default_status=RUNNING`** (2026-12-05),
-   so they start on deploy. They only write under `tijuana/sd_apcd_air_v2` (promotion stays off unless `APCD_V2_PROMOTE=true`).
-   Their ticks use `context.scheduled_execution_time`, not wall-clock now. After deploying: the removed legacy schedules
-   disappear from the UI; the v2 ones should show as running (if a schedule was previously toggled in the UI, the UI state wins).
-   - legacy `apcd/h2s_warnings` (Slack H2S alerts) and `apcd/hs2_latest` have nothing to trigger them (already true while the
-     feed is down). Port the alerts to v2 `current` (step 5) before relying on them again.
-   - legacy `apcd/daily_raw_download` no longer has `AutomationCondition.eager()` (it requested a run per new daily partition
-     against the dead URL). **Still eager and still a risk at promotion:** `apcd/yearly_aggregated_all` (yearly root: a new
-     partition on 2027-01-01 triggers it) -> `apcd/yearly_aggregated_h2s` -> `apcd/h2s_all`, which writes
-     `latest/tijuana/sd_apcd_air/h2s_all` from the *legacy* yearly files and would overwrite a promoted v2 `h2s_all`.
-     Also `subset_h2s_s02` (writes `latest/.../h2s/apcd_h2s_latest.*`), `h2s_warnings`, `hs2_latest`, `locations`.
-     Remove their automation conditions before (or when) flipping `APCD_V2_PROMOTE`.
-4. Add `AssetKey(["apcd_v2","yearly_h2s"])` to the `deps` of HYSPLIT `modeldata_h2s` (it currently depends on legacy
-   `apcd/yearly_aggregated_h2s`, which will no longer update), flip the flag, materialize `yearly_h2s` for each year and `all`, then run `modeldata_h2s` and check its row counts.
-5. Port the Slack warnings to v2 `current` (or re-point `apcd/h2s_warnings`).
-6. Remove legacy `daily_raw_download`, `day`, `files_root`, `process_csv_files` once nothing depends on them.
+### Behaviour changes to know about before deploying
+1. **Scope shrinks to what v2 pulls.** The old feed carried every pollutant at every site; v2 pulls only `TARGETS`
+   (H2S at Nestor, Imperial Beach, San Ysidro). So `output/current`, `output/all` and `lastvalue_h2s` now hold H2S at those three
+   sites only, and `output/s02` stops updating (skipped, not failed). To restore other pollutants/sites, extend `apcd_v2.TARGETS`
+   (and `PARAMETERS`), then re-run the v2 backfill.
+2. **Slack alert burst on the first run.** `h2s_warnings` alerts on rows newer than its own previous output's newest row. After
+   the long outage that row is old, so the first run alerts every >= 30 ppb hour in v2 `current`'s 3-day window.
+3. **Empty upstream fails loudly.** `current_apcd` ("No data for today") and `all_sd_airquality` (v2 `all` empty / no current-year rows)
+   raise instead of returning an empty frame.
+4. **Automation sensor required.** The chain only runs if Dagster's automation (declarative) sensor is on in the deployment; the v2
+   schedules (default RUNNING) drive the sources.
+
+Checklist:
+1. ~~Backfill v2; timestamp convention; compare to legacy; import pre-feed history~~ done (above).
+2. ~~Stop legacy schedules / dead-feed automation~~ done. Schedules in this repo have no `default_status` unless set, so they are
+   STOPPED unless switched on in the UI; the four v2 schedules are `default_status=RUNNING`.
+3. ~~Re-point legacy assets at v2~~ done (this section).
+4. On deploy: confirm the v2 schedules show as running and the automation sensor is on; watch the first `apcd_v2_current` ->
+   `apcd/current_apcd` -> `h2s_warnings` cycle (point 2 above) and the 04:15 `all` -> `all_sd_airquality` -> `subset_h2s_s02` cycle.
+5. Materialize legacy `apcd/yearly_aggregated_all` + `yearly_aggregated_h2s` for 2023, 2024 and 2025 (and `apcd/h2s_all`) once, to
+   rewrite those years from v2 (2023 - 2024-09 come from the legacy import); then run `modeldata_h2s` and check its row counts.
+6. Later: delete legacy `daily_raw_download`, `day`, `files_root`, `process_csv_files`, the import script, once nothing depends on them.
 
 ## Known gaps / follow-ups
 - `tijuana/pyproject.toml` does not declare `duckdb`, though `hysplit_forecasting.py` imports it (works under `uv sync --all-packages`).
-- No S3-backed test of the assets yet; unit tests cover fetch/normalize/H2S schema only.
+- Tests use a fake S3 (no real-S3 test of the Dagster wiring beyond the manual backfill run).
 - `final_data` was 0 on every row seen; semantics unknown. The +0.1 revision on 2025-12-06 suggests values can change after the fact.
