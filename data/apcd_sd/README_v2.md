@@ -31,6 +31,7 @@ Other useful URLs:
 
 | Behaviour | Consequence |
 |---|---|
+| **Max 185 days per request** (stated by APCD for the interface; the endpoint itself returned a 365-day range, but we don't rely on that) | `fetch_apcd` rejects ranges of 0 or > 185 days before any network call. We pull one month at a time |
 | One station and one parameter per call, ~3–5 s each | Pull per station, monthly; ~10 s per month for 3 stations |
 | **Silent 10,000-row cap** (a 2-year request returned exactly 10,000 rows ending 2025-11-28) | `fetch_apcd` raises if a response has >= 10,000 rows. Monthly pulls never get near it |
 | HTTP 204 + empty body when there is no data | Treated as `[]`. A 5xx with an empty body is an error (there was a bug here, covered by a test) |
@@ -71,7 +72,8 @@ row position instead of the label and `time_quality = dst_label_repaired`. Norma
 
 ```
 tijuana/sd_apcd_air_v2/raw/{YYYY}/{YYYY-MM}/{site}_{param}.json   raw API response, per station
-tijuana/sd_apcd_air_v2/monthly/{YYYY-MM}.csv                       normalized month  (source for everything below)
+tijuana/sd_apcd_air_v2/monthly/{YYYY-MM}.csv                       normalized month from the endpoint (source = sdapcd_endpoint)
+tijuana/sd_apcd_air_v2/legacy_import/monthly/{YYYY-MM}.csv         one-off import of the legacy archive (source = legacy_archive)
 tijuana/sd_apcd_air_v2/output/yearly/all/{YYYY}/apcd_all_{YYYY}.{csv,parquet}
 tijuana/sd_apcd_air_v2/output/yearly/h2s/{YYYY}/apcd_h2s_{YYYY}.{csv,parquet,geojson}
 tijuana/sd_apcd_air_v2/output/all/all.{csv,parquet}
@@ -89,7 +91,7 @@ Asset keys use prefix `apcd_v2` (functions are named `v2_*` so they don't collid
 | Asset | Partitions | Schedule (America/Los_Angeles) |
 |---|---|---|
 | `apcd_v2/monthly_raw` | monthly from 2024-09 (`end_offset=1`, so the in-progress month is a valid partition) | `apcd_v2_monthly` daily 03:15: current month, plus previous month on days 1–7 |
-| `apcd_v2/yearly_all` → `apcd_v2/yearly_h2s` | yearly | `apcd_v2_yearly` daily 03:45: current year |
+| `apcd_v2/yearly_all` → `apcd_v2/yearly_h2s` | yearly from 2023 (`APCD_V2_YEARLY_EARLIEST`) | `apcd_v2_yearly` daily 03:45: current year |
 | `apcd_v2/all` (all + h2s_all) | none | `apcd_v2_all` daily 04:15 |
 | `apcd_v2/current` (+ freshness check, 3 h) | none | `apcd_v2_current` hourly at :40 (source refreshes ~:28) |
 
@@ -117,10 +119,33 @@ compare `Result`, test time shifts.
 
 Qualifiers: legacy `Original Value` has `M` (455 rows) and one `P`; v2 gives null `Value` instead, and has no qualifier.
 
-**Implication for cutover:** v2 `h2s_all` / yearly outputs start 2024-09 and so *do not contain 2023 – Sep 2024*, which
-exists only in the legacy archive/outputs. Promotion does not delete the legacy `latest/.../h2s/apcd_h2s_2023.*` and
-`..._2024.*` files, so HYSPLIT's `h2s/*.parquet` glob would still read them, but v2's `h2s_all` would be shorter than the
-legacy one. Decide whether to import legacy 2023 – 2024-09 into the v2 monthly files (one-off), or keep legacy for that range.
+## Legacy import (2026-12-05)
+
+The endpoint has nothing before ~2024-09-12, so the legacy archive is the only source for earlier history.
+`scripts/import_apcd_legacy_to_v2.py` parses the legacy raw files (2023-01-01 → 2024-12-31, 731 files) with the legacy
+parser, keeps H2S at the three v2 stations, and keeps only rows **strictly earlier than the first row the endpoint serves
+for that station** (the endpoint wins wherever it has data). It writes `legacy_import/monthly/*.csv` with
+`source = legacy_archive`. The aggregators (`yearly_all`, `yearly_h2s`, `all`) read both prefixes and drop duplicate
+(station, instant) rows keeping the endpoint's. Idempotent; run it after the monthly backfill; it never touches `latest/`.
+
+Result: 7,139 rows, **all San Ysidro, 2023-11-20 → 2024-09-12**. Nestor and Imperial Beach have no legacy rows before their
+feed starts (those sensors came online later), so there is nothing to import for them. Validation:
+
+| Check | Result |
+|---|---|
+| Pre-feed window (< 2024-09-12 19:00Z), v2 vs the legacy yearly h2s outputs production used | 7,139 vs 7,139 rows, none missing/extra; 100% of the 6,423 non-null values identical |
+| All of 2023 + 2024: legacy yearly rows present in v2 | 11,816 of 11,816; 99.9% equal; v2 has 223 more rows (feed has Imperial Beach from Dec 2024) |
+| Duplicates (site, instant) in `all` | 0 |
+| Seam at 2024-09-12 11:00 → 12:00 PDT | continuous, no gap or overlap |
+| `h2s_all` columns | exactly the legacy set |
+| Remaining gap | **2026-01-08 → 2026-01-30** (548 h) at all three stations: it is in the endpoint and the legacy archive has nothing for it either |
+
+Not imported (a choice, not a limitation): the ~35 hours since 2024-10 that legacy has and the feed dropped (Mar/Apr 2026),
+and legacy pollutants/stations other than H2S at the three sites.
+
+**Bug found while doing this:** `_read_monthly` read each monthly CSV with its own type inference, so numeric-only months
+gave a float `Original Value` and months containing `M` or `.9` gave strings; concatenated, the mixed column could not be
+written to parquet. Text-like columns are now read as strings.
 
 ## Cutover to `latest/tijuana/sd_apcd_air`
 
@@ -140,7 +165,7 @@ There is a test (`test_h2s_columns_exactly_legacy`) guarding this.
 
 Checklist before flipping `APCD_V2_PROMOTE`:
 1. ~~Backfill v2 and resolve the timestamp question~~ done.
-2. ~~Compare v2 vs legacy~~ done (above). Still decide how to handle pre-2024-09 history and the dropped hours.
+2. ~~Compare v2 vs legacy~~ done. ~~Pre-2024-09 history~~ imported (above). Still open: whether to fill the ~35 hours the feed dropped.
 3. Stop the legacy schedules `apcd_all`, `apcd_yearly_aggregation` (they would overwrite the same latest paths) and
    decide what to do with `apcd_current`, `apcd/h2s_warnings`, `apcd/hs2_latest` (they read `apcd/current_apcd`, which depends on the offline feed).
 4. Flip the flag, materialize `yearly_h2s` for each year and `all`, then run `modeldata_h2s` and check its row counts.

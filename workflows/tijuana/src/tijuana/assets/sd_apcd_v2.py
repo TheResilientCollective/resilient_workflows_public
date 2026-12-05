@@ -28,14 +28,17 @@ from ..utils import apcd_v2 as v2
 
 START = os.environ.get("APCD_V2_EARLIEST", "2024-09-01")
 monthly_partitions = MonthlyPartitionsDefinition(start_date=START, end_offset=1)  # include the in-progress month
+# yearly partitions start earlier than the feed: 2023 .. 2024-08 come from the one-off legacy import
+YEARLY_START = os.environ.get("APCD_V2_YEARLY_EARLIEST", "2023-01-01")
 yearly_partitions = TimeWindowPartitionsDefinition(
-    start=datetime.fromisoformat(START).replace(month=1, day=1), fmt="%Y", cron_schedule="@yearly",
+    start=datetime.fromisoformat(YEARLY_START).replace(month=1, day=1), fmt="%Y", cron_schedule="@yearly",
     end_offset=1)  # include the in-progress year
 
 SOURCE_URL = "https://www.sdapcd.org/content/sdapcd/apcd-air-data.html"
 DESC = "Air quality data from the San Diego Air Pollution Control District Air Quality Monitoring Sites"
 RAW = f"{v2.V2_ROOT}/raw"
 MONTHLY = f"{v2.V2_ROOT}/monthly"
+LEGACY_IMPORT = f"{v2.V2_ROOT}/legacy_import/monthly"  # one-off import of the legacy archive (pre-feed history)
 OUTPUT = f"{v2.V2_ROOT}/output"
 H2S_LATEST = f"{v2.LATEST_ROOT}/h2s"
 H2S_ALL_LATEST = f"{v2.LATEST_ROOT}/h2s_all"
@@ -85,6 +88,7 @@ def v2_monthly_raw(context) -> pd.DataFrame:
     if df.empty:
         get_dagster_logger().warning(f"no APCD data for {ym}")
         return df
+    df["source"] = v2.SOURCE_FEED
     bad = int((df["time_quality"] != "ok").sum())
     if bad:
         get_dagster_logger().warning(f"{ym}: {bad} rows had DST-repaired hour labels")
@@ -94,17 +98,30 @@ def v2_monthly_raw(context) -> pd.DataFrame:
     return df
 
 
-def _read_monthly(s3, prefix_year: str | None = None) -> pd.DataFrame:
-    """Concatenate the normalized monthly CSVs from S3 (optionally one year)."""
-    prefix = f"{MONTHLY}/{prefix_year}-" if prefix_year else f"{MONTHLY}/"
+def _read_csvs(s3, prefix: str, source_default: str) -> list[pd.DataFrame]:
     paths = sorted(o.object_name for o in s3.getClient().list_objects(s3.S3_BUCKET, prefix=prefix, recursive=True)
                    if o.object_name.endswith(".csv"))
     frames = []
     for p in paths:
         content = s3.getFile(p)
         content = content.decode("utf-8") if isinstance(content, bytes) else content
-        frames.append(pd.read_csv(StringIO(content), dtype={"site_id": str}, keep_default_na=True))
-    get_dagster_logger().info(f"read {len(paths)} monthly files for {prefix_year or 'all years'}")
+        # text-like columns must stay strings: per-file inference gives float for numeric-only months and
+        # str for months with 'M' etc., and the mixed column then cannot be written to parquet
+        f = pd.read_csv(StringIO(content), keep_default_na=True,
+                        dtype={"site_id": str, "Original Value": str, "Qualifier": str, "Date_Time": str})
+        if "source" not in f.columns:
+            f["source"] = source_default
+        frames.append(f)
+    get_dagster_logger().info(f"read {len(paths)} files under {prefix}")
+    return frames
+
+
+def _read_monthly(s3, prefix_year: str | None = None) -> pd.DataFrame:
+    """Concatenate normalized monthly CSVs from S3 (optionally one year): the legacy import first, then the
+    endpoint files. Where both have the same station/instant the endpoint row wins."""
+    suffix = f"{prefix_year}-" if prefix_year else ""
+    frames = _read_csvs(s3, f"{LEGACY_IMPORT}/{suffix}", v2.SOURCE_LEGACY) + \
+        _read_csvs(s3, f"{MONTHLY}/{suffix}", v2.SOURCE_FEED)
     if not frames:
         return v2.normalize([])
     df = pd.concat(frames, ignore_index=True)
