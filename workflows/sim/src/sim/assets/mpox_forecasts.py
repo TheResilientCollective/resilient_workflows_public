@@ -26,7 +26,6 @@ from dagster import (
 from resilient_core.utils import store_assets
 
 from .sandiego_epidemiology_testing_forecasts import (
-    find_run_directory,
     list_run_files,
     simulation_run_metadata,
 )
@@ -57,18 +56,19 @@ SLACK_CHANNEL = os.environ.get("SLACK_SIMS_CHANNEL", "#test")
 # ── Helpers ───────────────────────────────────────────────────────────────────
 
 
-def _find_latest_mpox_run_path(s3_resource) -> str:
-    """Return the most recent run directory path in the mpox S3 bucket.
-
-    Uses the same sort-by-name technique as the epidemiology sensor; the
-    directory name format ``YYYY-mm-ddTHH-MM-SS_runXX`` sorts correctly
-    lexicographically.
-    """
-    run_objects = list(s3_resource.listPath(MPOX_API_RUN_PATH, bucket=MPOX_BUCKET))
-    if not run_objects:
-        raise RuntimeError("No mpox run directories found in S3 after simulation completed")
-    latest = sorted(run_objects, key=lambda x: x.object_name)[-1]
-    return latest.object_name
+def _find_exact_mpox_run_path(s3_resource, run_id) -> str:
+    """Never substitute another run or resolve ambiguous directories."""
+    if run_id is None or not str(run_id).isdigit():
+        raise RuntimeError("Missing or invalid ResilientSims run id")
+    suffix = f"_run{run_id}"
+    matches = sorted({
+        obj.object_name.rstrip("/") + "/"
+        for obj in s3_resource.listPath(MPOX_API_RUN_PATH, bucket=MPOX_BUCKET)
+        if obj.object_name.rstrip("/").endswith(suffix)
+    })
+    if len(matches) != 1:
+        raise RuntimeError(f"Expected one directory for mpox run {run_id}; found {len(matches)}")
+    return matches[0]
 
 
 # ── Assets ────────────────────────────────────────────────────────────────────
@@ -140,12 +140,9 @@ def run_mpox_simulation(context) -> Output:
         monitor=True,
     )
 
-    # Prefer the directory for this exact run id; fall back to the newest directory.
+    # Never publish the wrong run when a completed run's outputs are missing.
     run_id = (result.get("run_info") or {}).get("id")
-    run_path = find_run_directory(s3_resource, run_id, bucket=MPOX_BUCKET, prefix=MPOX_API_RUN_PATH)
-    if run_path is None:
-        logger.warning(f"No S3 run directory ending in _run{run_id}; falling back to latest")
-        run_path = _find_latest_mpox_run_path(s3_resource)
+    run_path = _find_exact_mpox_run_path(s3_resource, run_id)
     logger.info(f"Mpox simulation complete. Run path: {run_path}")
 
     run_files: list[dict] = []
@@ -180,6 +177,19 @@ def copy_mpox_latest(context, mpox_simulation: str):
     for_airtable_path = f"{run_path}"
     files = list(s3_resource.listPath(for_airtable_path, bucket=MPOX_BUCKET))
     logger.info(f"Found {len(files)} files to copy to {MPOX_LATEST_PATH}")
+    # Verify a completed output pair before any copy. An explicit nonpublishable
+    # candidate must not replace the live feed.
+    keys = {f.object_name for f in files}
+    required = {run_path + "results.json", run_path + "mpox_forecasts.csv"}
+    if not required <= keys:
+        raise RuntimeError("Exact mpox run lacks required output files")
+    with tempfile.TemporaryDirectory() as tmp:
+        local = os.path.join(tmp, "results.json")
+        s3_resource.downloadFile(bucket=MPOX_BUCKET, path=run_path+"results.json", filename=local)
+        with open(local) as fh:
+            summary = json.load(fh)["summary"]
+        if summary.get("publishable") is False:
+            raise RuntimeError("Nonpublishable mpox candidate; live output left unchanged")
 
     s3_client = s3_resource.getClient()
     updated_files = []
