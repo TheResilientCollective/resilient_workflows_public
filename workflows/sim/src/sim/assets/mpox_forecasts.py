@@ -3,14 +3,9 @@ import hashlib
 import re
 from zoneinfo import ZoneInfo
 import os
-import tempfile
 from datetime import datetime
-from pathlib import Path
 
 import requests
-from git import Repo
-from github import Github
-from minio.commonconfig import CopySource
 
 from dagster import (
     AssetIn,
@@ -30,7 +25,6 @@ from resilient_core.utils import store_assets
 from .mpox_release_guard import exact_run_path, validate_release
 
 from .sandiego_epidemiology_testing_forecasts import (
-    find_run_directory,
     list_run_files,
     simulation_run_metadata,
 )
@@ -212,78 +206,8 @@ def copy_mpox_to_github(context, mpox_simulation: str):
     logger = get_dagster_logger()
     run_path = mpox_simulation
 
-    try:
-        g = Github(MPOX_GITHUB_TOKEN)
-        user = g.get_user()
-        logger.info(f"Authenticated as GitHub user: {user.login}")
-    except Exception as e:
-        logger.error(f"Error authenticating to GitHub: {e}")
-        raise Exception("Cannot authenticate to GitHub") from e
-
     _validate_run_outputs(s3_resource, run_path.rstrip("/")+"/")
     raise RuntimeError("Reference-only output promotion disabled pending multi-region composition review")
-    for_airtable_path = run_path.rstrip("/")+"/"
-    all_files = list(s3_resource.listPath(for_airtable_path, bucket=MPOX_BUCKET))
-    csv_files = [f for f in all_files if Path(f.object_name).name == "mpox_forecasts.csv"]
-    logger.info(f"Found {len(csv_files)} CSV files to push to GitHub")
-
-    if not csv_files:
-        logger.warning("No CSV files found — skipping GitHub push")
-        return {"files": [], "message": "No files to push", "github": MPOX_GITHUB_URL}
-
-    commit_message = f"Add mpox outputs from run {run_path}"
-    updated_files = []
-
-    with tempfile.TemporaryDirectory() as tempdir:
-        if MPOX_GITHUB_URL.startswith("https://github.com/"):
-            auth_url = MPOX_GITHUB_URL.replace(
-                "https://github.com/", f"https://{MPOX_GITHUB_TOKEN}@github.com/"
-            )
-        else:
-            raise Exception(f"Unsupported GitHub URL format: {MPOX_GITHUB_URL}")
-
-        try:
-            repo = Repo.clone_from(auth_url, tempdir)
-            logger.info(f"Cloned repository to {tempdir}")
-        except Exception as e:
-            logger.error(f"Error cloning repository: {e}")
-            raise Exception(f"Failed to clone repository: {MPOX_GITHUB_URL}") from e
-
-        target_dir = os.path.join(tempdir, MPOX_GITHUB_PATH)
-        os.makedirs(target_dir, exist_ok=True)
-
-        for f in csv_files:
-            object_name = Path(f.object_name).name
-            local_file_path = os.path.join(target_dir, object_name)
-            try:
-                s3_resource.downloadFile(
-                    bucket=MPOX_BUCKET, path=f.object_name, filename=local_file_path
-                )
-                repo.index.add([local_file_path])
-                updated_files.append(f.object_name)
-                logger.info(f"Added file to git index: {local_file_path}")
-            except Exception as e:
-                logger.error(f"Error downloading/adding {f.object_name}: {e}")
-                continue
-
-        if not updated_files:
-            logger.warning("No files were successfully added to the repository")
-            return {"files": [], "message": "No files were added", "github": MPOX_GITHUB_URL}
-
-        if repo.index.diff("HEAD") or repo.untracked_files:
-            try:
-                repo.index.commit(commit_message)
-                logger.info(f"Committed: {commit_message}")
-                origin = repo.remote(name="origin")
-                origin.push()
-                logger.info("Pushed changes to GitHub")
-            except Exception as e:
-                logger.error(f"Error committing/pushing to GitHub: {e}")
-                raise Exception("Failed to push changes to GitHub") from e
-        else:
-            logger.info("No changes to commit")
-
-    return {"files": updated_files, "message": commit_message, "github": MPOX_GITHUB_URL}
 
 
 @asset(
