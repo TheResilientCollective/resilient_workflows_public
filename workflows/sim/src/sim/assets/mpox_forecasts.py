@@ -1,4 +1,7 @@
 import json
+import hashlib
+import re
+from zoneinfo import ZoneInfo
 import os
 import tempfile
 from datetime import datetime
@@ -24,6 +27,7 @@ from dagster import (
 )
 
 from resilient_core.utils import store_assets
+from .mpox_release_guard import exact_run_path, validate_release
 
 from .sandiego_epidemiology_testing_forecasts import (
     find_run_directory,
@@ -57,18 +61,34 @@ SLACK_CHANNEL = os.environ.get("SLACK_SIMS_CHANNEL", "#test")
 # ── Helpers ───────────────────────────────────────────────────────────────────
 
 
-def _find_latest_mpox_run_path(s3_resource) -> str:
-    """Return the most recent run directory path in the mpox S3 bucket.
+def _read_bytes(s3_resource, bucket, key):
+    response = s3_resource.getClient().get_object(bucket, key)
+    try:
+        return response.read()
+    finally:
+        response.close()
+        response.release_conn()
 
-    Uses the same sort-by-name technique as the epidemiology sensor; the
-    directory name format ``YYYY-mm-ddTHH-MM-SS_runXX`` sorts correctly
-    lexicographically.
-    """
-    run_objects = list(s3_resource.listPath(MPOX_API_RUN_PATH, bucket=MPOX_BUCKET))
-    if not run_objects:
-        raise RuntimeError("No mpox run directories found in S3 after simulation completed")
-    latest = sorted(run_objects, key=lambda x: x.object_name)[-1]
-    return latest.object_name
+
+def _release_settings():
+    config = os.environ.get("MPOX_REFERENCE_CONFIG_ID")
+    key = os.environ.get("MPOX_REFERENCE_INPUT_KEY")
+    sha = os.environ.get("MPOX_REFERENCE_INPUT_SHA256")
+    release = os.environ.get("MPOX_REFERENCE_SOURCE_RELEASE")
+    if not config or not config.isdigit() or not key or not sha or not re.fullmatch(r"[0-9a-f]{64}", sha) or not release:
+        raise RuntimeError("Explicit certified reference configuration and immutable input release are required")
+    if "/latest/" in "/"+key or sha not in key:
+        raise RuntimeError("Reference input must use a content-addressed snapshot key")
+    return int(config), key, sha, release
+
+
+def _validate_run_outputs(s3_resource, path):
+    config, key, sha, release = _release_settings()
+    csv_bytes = _read_bytes(s3_resource, MPOX_BUCKET, path+"mpox_forecasts.csv")
+    json_bytes = _read_bytes(s3_resource, MPOX_BUCKET, path+"results.json")
+    issue_date = datetime.now(ZoneInfo("America/Los_Angeles")).date().isoformat()
+    validate_release(csv_bytes, json_bytes, input_sha=sha, issue_date=issue_date, source_release_id=release)
+    return csv_bytes, json_bytes
 
 
 # ── Assets ────────────────────────────────────────────────────────────────────
@@ -94,9 +114,15 @@ def run_mpox_simulation(context) -> Output:
     s3_resource = context.resources.s3
     logger = get_dagster_logger()
 
+    config, input_key, input_sha, source_release = _release_settings()
+    snapshot = _read_bytes(s3_resource, MPOX_BUCKET, input_key)
+    if hashlib.sha256(snapshot).hexdigest() != input_sha:
+        raise RuntimeError("Reference snapshot hash mismatch")
+    issue_date = datetime.now(ZoneInfo("America/Los_Angeles")).date().isoformat()
     run_data = {
-       # "config": sims.RESILIENTSIMS_CONFIGURATION_ID, # this was SIMULATOR
-        "config": 49,
+        "config": config,
+        "parameters": {"input_semantics":"raw_weekly_counts", "as_of":issue_date,
+                       "input_sha256":input_sha, "source_release_id":source_release},
         "output_template": {
             "type": "cloud_storage",
             "provider": "s3",
@@ -111,26 +137,6 @@ def run_mpox_simulation(context) -> Output:
             }
         },
     }
-    # run_data={
-    #       "name": "Mpox CDC Data 2023-2024",
-    #       "description": "Weekly Mpox case counts from CDC surveillance for high-incidence U.S. jurisdictions",
-    #       "content": {
-    #         "mpox_combined_weekly.csv": {
-    #           "type": "cloud_storage",
-    #           "provider": "s3",
-    #           "bucket": MPOX_BUCKET,
-    #           "key": "latest/pathogens/mpox/aggregated/mpox_aggregated.csv"
-    #         }
-    #       },
-    #       "cloud_credentials": {
-    #         "s3": {
-    #           "access_key_id": sims.RESILIENTSIMS_USERNAME,
-    #           "secret_access_key": sims.RESILIENTSIMS_PASSWORD,
-    #           "endpoint_url": sims.RESILIENTSIMS_SERVER_URL
-    #         }
-    #       }
-    #     }
-
     logger.info(f"Starting mpox simulation with simulator {sims.RESILIENTSIMS_SIMULATOR_ID}")
     result = sims.run_simulator_workflow(
         simulator_pk=sims.RESILIENTSIMS_SIMULATOR_ID,
@@ -140,19 +146,18 @@ def run_mpox_simulation(context) -> Output:
         monitor=True,
     )
 
-    # Prefer the directory for this exact run id; fall back to the newest directory.
     run_id = (result.get("run_info") or {}).get("id")
-    run_path = find_run_directory(s3_resource, run_id, bucket=MPOX_BUCKET, prefix=MPOX_API_RUN_PATH)
-    if run_path is None:
-        logger.warning(f"No S3 run directory ending in _run{run_id}; falling back to latest")
-        run_path = _find_latest_mpox_run_path(s3_resource)
-    logger.info(f"Mpox simulation complete. Run path: {run_path}")
-
-    run_files: list[dict] = []
-    try:
-        run_files = list_run_files(s3_resource, run_path, bucket=MPOX_BUCKET)
-    except Exception as e:
-        logger.warning(f"Could not list S3 outputs under {MPOX_BUCKET}/{run_path}: {e}")
+    if (result.get("final_status") or {}).get("task_status") != "SUCCESS":
+        raise RuntimeError("Simulator did not complete successfully")
+    if not run_id:
+        raise RuntimeError("Simulator response has no run id")
+    matches = [obj.object_name for obj in s3_resource.listPath(MPOX_API_RUN_PATH, bucket=MPOX_BUCKET)
+               if obj.object_name.rstrip("/").endswith("_run"+str(run_id))]
+    if len(matches) != 1:
+        raise RuntimeError("Expected exactly one output directory for run "+str(run_id))
+    run_path = exact_run_path(matches[0], run_id)
+    run_files = list_run_files(s3_resource, run_path, bucket=MPOX_BUCKET)
+    logger.info(f"Mpox simulation complete. Exact run path: {run_path}")
 
     metadata = simulation_run_metadata(
         s3_resource, result, sims.RESILIENTSIMS_SIMULATOR_ID, MPOX_BUCKET,
@@ -177,18 +182,28 @@ def copy_mpox_latest(context, mpox_simulation: str):
     logger = get_dagster_logger()
     run_path = mpox_simulation
 
-    for_airtable_path = f"{run_path}"
-    files = list(s3_resource.listPath(for_airtable_path, bucket=MPOX_BUCKET))
-    logger.info(f"Found {len(files)} files to copy to {MPOX_LATEST_PATH}")
-
+    # Validate exact run contents before any copy; reference adapter remains
+    # unpublishable until the data owner certifies the eleven-series release.
+    run_path = run_path.rstrip("/")+"/"
+    csv_bytes, json_bytes = _validate_run_outputs(s3_resource, run_path)
+    # This branch deliberately cannot mutate public latest. The deployment
+    # owner must review and enable the promotion gate separately.
+    if os.environ.get("MPOX_REFERENCE_ALLOW_PUBLIC_PROMOTION") != "1":
+        raise RuntimeError("Reference promotion disabled; no public objects changed")
     s3_client = s3_resource.getClient()
     updated_files = []
-    for f in files:
-        source_object = CopySource(MPOX_BUCKET, f.object_name)
-        object_name = Path(f.object_name).name.replace("mpox_forecasts", "mpox_case_reports")
-        dest_path = f"{MPOX_LATEST_PATH}forecast/{object_name}"
-        s3_client.copy_object(s3_resource.S3_BUCKET, dest_path, source_object)
-        updated_files.append(dest_path)
+    # Archive immutable release before promoting a single dashboard CSV.
+    # Re-read source objects to detect replacement during validation.
+    for filename, content in (("mpox_forecasts.csv",csv_bytes),("results.json",json_bytes)):
+        if _read_bytes(s3_resource,MPOX_BUCKET,run_path+filename)!=content:
+            raise RuntimeError("Validated output changed before publication")
+    for filename in ("mpox_forecasts.csv","results.json"):
+        source = CopySource(MPOX_BUCKET,run_path+filename)
+        destination = MPOX_OUTPUT_PATH+"validated/"+run_path+filename
+        s3_client.copy_object(s3_resource.S3_BUCKET,destination,source)
+    dest_path = MPOX_LATEST_PATH+"forecast/mpox_case_reports.csv"
+    s3_client.copy_object(s3_resource.S3_BUCKET,dest_path,CopySource(MPOX_BUCKET,run_path+"mpox_forecasts.csv"))
+    updated_files.append(dest_path)
 
     files_str = " ".join(f"• `{f}`" for f in updated_files)
     logger.info(f"Copied {len(updated_files)} files to {files_str}")
@@ -234,9 +249,12 @@ def copy_mpox_to_github(context, mpox_simulation: str):
         logger.error(f"Error authenticating to GitHub: {e}")
         raise Exception("Cannot authenticate to GitHub") from e
 
-    for_airtable_path = f"{run_path}ForAirTable/"
+    _validate_run_outputs(s3_resource, run_path.rstrip("/")+"/")
+    if os.environ.get("MPOX_REFERENCE_ALLOW_PUBLIC_PROMOTION") != "1":
+        raise RuntimeError("Reference promotion disabled")
+    for_airtable_path = run_path.rstrip("/")+"/"
     all_files = list(s3_resource.listPath(for_airtable_path, bucket=MPOX_BUCKET))
-    csv_files = [f for f in all_files if f.object_name.endswith(".csv")]
+    csv_files = [f for f in all_files if Path(f.object_name).name == "mpox_forecasts.csv"]
     logger.info(f"Found {len(csv_files)} CSV files to push to GitHub")
 
     if not csv_files:
