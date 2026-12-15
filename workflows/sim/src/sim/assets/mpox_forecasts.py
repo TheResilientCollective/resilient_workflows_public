@@ -186,40 +186,11 @@ def copy_mpox_latest(context, mpox_simulation: str):
     # unpublishable until the data owner certifies the eleven-series release.
     run_path = run_path.rstrip("/")+"/"
     csv_bytes, json_bytes = _validate_run_outputs(s3_resource, run_path)
-    # This branch deliberately cannot mutate public latest. The deployment
-    # owner must review and enable the promotion gate separately.
-    if os.environ.get("MPOX_REFERENCE_ALLOW_PUBLIC_PROMOTION") != "1":
-        raise RuntimeError("Reference promotion disabled; no public objects changed")
-    s3_client = s3_resource.getClient()
-    updated_files = []
-    # Archive immutable release before promoting a single dashboard CSV.
-    # Re-read source objects to detect replacement during validation.
-    for filename, content in (("mpox_forecasts.csv",csv_bytes),("results.json",json_bytes)):
-        if _read_bytes(s3_resource,MPOX_BUCKET,run_path+filename)!=content:
-            raise RuntimeError("Validated output changed before publication")
-    for filename in ("mpox_forecasts.csv","results.json"):
-        source = CopySource(MPOX_BUCKET,run_path+filename)
-        destination = MPOX_OUTPUT_PATH+"validated/"+run_path+filename
-        s3_client.copy_object(s3_resource.S3_BUCKET,destination,source)
-    dest_path = MPOX_LATEST_PATH+"forecast/mpox_case_reports.csv"
-    s3_client.copy_object(s3_resource.S3_BUCKET,dest_path,CopySource(MPOX_BUCKET,run_path+"mpox_forecasts.csv"))
-    updated_files.append(dest_path)
+    # Reference output is SD-only. Never replace the multi-region public feed
+    # with it. Stage the validated run separately; promotion requires a
+    # reviewed composition step preserving all other jurisdiction observations.
+    raise RuntimeError("Reference-only output cannot replace the multi-region public feed; promotion withheld")
 
-    files_str = " ".join(f"• `{f}`" for f in updated_files)
-    logger.info(f"Copied {len(updated_files)} files to {files_str}")
-
-    try:
-        message = (
-            f"Mpox simulation outputs copied to latest path `{MPOX_LATEST_PATH}`. "
-            f"{len(updated_files)} files updated:\n{files_str}"
-        )
-        slack_resource.get_client().chat_postMessage(
-            channel=SLACK_CHANNEL, text=message
-        )
-    except Exception as e:
-        logger.warning(f"Slack notification failed: {e}")
-
-    return {"files": updated_files, "latest_path": MPOX_LATEST_PATH}
 
 
 @asset(
@@ -250,8 +221,7 @@ def copy_mpox_to_github(context, mpox_simulation: str):
         raise Exception("Cannot authenticate to GitHub") from e
 
     _validate_run_outputs(s3_resource, run_path.rstrip("/")+"/")
-    if os.environ.get("MPOX_REFERENCE_ALLOW_PUBLIC_PROMOTION") != "1":
-        raise RuntimeError("Reference promotion disabled")
+    raise RuntimeError("Reference-only output promotion disabled pending multi-region composition review")
     for_airtable_path = run_path.rstrip("/")+"/"
     all_files = list(s3_resource.listPath(for_airtable_path, bucket=MPOX_BUCKET))
     csv_files = [f for f in all_files if Path(f.object_name).name == "mpox_forecasts.csv"]
