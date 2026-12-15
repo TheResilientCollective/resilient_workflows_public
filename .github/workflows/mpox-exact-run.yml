@@ -1,0 +1,14 @@
+name: Mpox exact run publication regression
+on:
+  pull_request:
+    paths: ['workflows/sim/src/sim/assets/mpox_forecasts.py','tests/test_mpox_exact_run.py','.github/workflows/mpox-exact-run.yml']
+  push:
+    branches: [fix/mpox-exact-run-publication]
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: python3 tests/test_mpox_exact_run.py
