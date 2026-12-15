@@ -1,0 +1,14 @@
+name: Mpox release guard
+on:
+  push:
+    branches: ['staging/mpox-release-guard']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  guard:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: python3 -m py_compile workflows/sim/src/sim/assets/mpox_forecasts.py workflows/sim/src/sim/assets/mpox_release_guard.py
+      - run: python3 workflows/sim/tests/test_mpox_release_guard.py
