@@ -79,7 +79,7 @@ def _release_settings():
 def _validate_run_outputs(s3_resource, path, issue_date):
     config, key, sha, release = _release_settings()
     csv_bytes = _read_bytes(s3_resource, MPOX_BUCKET, path+"mpox_forecasts.csv")
-    json_bytes = _read_bytes(s3_resource, MPOX_BUCKET, path+"results.json")
+    json_bytes = _read_bytes(s3_resource, MPOX_BUCKET, path+"reference-receipt.json")
     validate_release(csv_bytes, json_bytes, input_sha=sha, issue_date=issue_date, source_release_id=release, staging=True)
     return csv_bytes, json_bytes
 
