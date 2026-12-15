@@ -1,0 +1,19 @@
+name: LA mpox ingestion regression
+on:
+  pull_request:
+    paths: ['workflows/pathogens/src/pathogens/assets/mpox_others.py','tests/test_mpox_la_missing_counts.py','.github/workflows/mpox-la-regression.yml']
+  push:
+    branches: [fix/mpox-la-missing-counts]
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - run: pip install pandas==2.2.3 epiweeks==2.3.0
+      - run: python tests/test_mpox_la_missing_counts.py
