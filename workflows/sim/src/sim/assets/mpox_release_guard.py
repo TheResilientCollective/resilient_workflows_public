@@ -16,11 +16,14 @@ def exact_run_path(path, run_id):
         raise ValueError("No exact output directory for requested run")
     return path.rstrip("/")+"/"
 
-def validate_release(csv_bytes, json_bytes, *, input_sha, issue_date, source_release_id):
+def validate_release(csv_bytes, json_bytes, *, input_sha, issue_date, source_release_id, staging=False):
     meta=json.loads(json_bytes)["summary"]
     if meta.get("model_revision")!=REFERENCE or meta.get("input_sha256")!=input_sha or meta.get("source_release_id")!=source_release_id:
         raise ValueError("Reference/input/release provenance mismatch")
-    if meta.get("publishable") is not True or meta.get("status")!="validated_reference":
+    if staging:
+        if meta.get("publishable") is not False or meta.get("status")!="staging_unvalidated":
+            raise ValueError("Expected isolated reference staging output")
+    elif meta.get("publishable") is not True or meta.get("status")!="validated_reference":
         raise ValueError("Release not certified for production")
     if set(meta.get("predictors",[]))!=PREDICTORS or set(meta.get("methods",[]))!=METHODS:
         raise ValueError("Wrong reference cohort or methods")
@@ -29,7 +32,8 @@ def validate_release(csv_bytes, json_bytes, *, input_sha, issue_date, source_rel
     issue=date.fromisoformat(issue_date)
     origin=date.fromisoformat(meta["forecast_origin_date"])
     target=date.fromisoformat(meta["forecast_date"])
-    if meta.get("as_of")!=issue_date or target-origin!=timedelta(days=14) or target<=issue or origin.weekday()!=6:
+    issue_week=issue-timedelta(days=(issue.weekday()+1)%7)
+    if meta.get("as_of")!=issue_date or target-origin!=timedelta(days=14) or (target<issue_week if staging else target<=issue) or origin.weekday()!=6:
         raise ValueError("Target not a future two-week forecast at issuance")
     seen=set(); obs={}; forecasts={}
     for r in csv.DictReader(io.StringIO(csv_bytes.decode("utf-8-sig"))):
