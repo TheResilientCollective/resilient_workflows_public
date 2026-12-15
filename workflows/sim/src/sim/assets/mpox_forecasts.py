@@ -76,12 +76,11 @@ def _release_settings():
     return int(config), key, sha, release
 
 
-def _validate_run_outputs(s3_resource, path):
+def _validate_run_outputs(s3_resource, path, issue_date):
     config, key, sha, release = _release_settings()
     csv_bytes = _read_bytes(s3_resource, MPOX_BUCKET, path+"mpox_forecasts.csv")
     json_bytes = _read_bytes(s3_resource, MPOX_BUCKET, path+"results.json")
-    issue_date = datetime.now(ZoneInfo("America/Los_Angeles")).date().isoformat()
-    validate_release(csv_bytes, json_bytes, input_sha=sha, issue_date=issue_date, source_release_id=release)
+    validate_release(csv_bytes, json_bytes, input_sha=sha, issue_date=issue_date, source_release_id=release, staging=True)
     return csv_bytes, json_bytes
 
 
@@ -157,7 +156,13 @@ def run_mpox_simulation(context) -> Output:
         s3_resource, result, sims.RESILIENTSIMS_SIMULATOR_ID, MPOX_BUCKET,
         run_path, run_files, config_id=run_data["config"],
     )
+    csv_bytes, json_bytes = _validate_run_outputs(s3_resource, run_path, issue_date)
     metadata["run_path"] = run_path
+    metadata["input_sha256"] = input_sha
+    metadata["forecast_sha256"] = hashlib.sha256(csv_bytes).hexdigest()
+    metadata["results_sha256"] = hashlib.sha256(json_bytes).hexdigest()
+    metadata["source_release_id"] = source_release
+    metadata["publication"] = "withheld; verified staging artifact only"
     return Output(run_path, metadata=metadata)
 
 
@@ -167,10 +172,10 @@ def run_mpox_simulation(context) -> Output:
     name="mpox_latest",
     required_resource_keys={"s3", "slack"},
     ins={"mpox_simulation": AssetIn(key=AssetKey(["mpox", "mpox_simulation"]))},
-    automation_condition=AutomationCondition.eager(),
+    # No eager public publication on the reference staging branch.
 )
 def copy_mpox_latest(context, mpox_simulation: str):
-    """Copy the most recent mpox run outputs to the S3 ``latest/`` path."""
+    """Public promotion disabled in the reference staging branch."""
     s3_resource = context.resources.s3
     slack_resource = context.resources.slack
     logger = get_dagster_logger()
@@ -179,7 +184,6 @@ def copy_mpox_latest(context, mpox_simulation: str):
     # Validate exact run contents before any copy; reference adapter remains
     # unpublishable until the data owner certifies the eleven-series release.
     run_path = run_path.rstrip("/")+"/"
-    csv_bytes, json_bytes = _validate_run_outputs(s3_resource, run_path)
     # Reference output is SD-only. Never replace the multi-region public feed
     # with it. Stage the validated run separately; promotion requires a
     # reviewed composition step preserving all other jurisdiction observations.
@@ -206,7 +210,6 @@ def copy_mpox_to_github(context, mpox_simulation: str):
     logger = get_dagster_logger()
     run_path = mpox_simulation
 
-    _validate_run_outputs(s3_resource, run_path.rstrip("/")+"/")
     raise RuntimeError("Reference-only output promotion disabled pending multi-region composition review")
 
 
@@ -340,11 +343,7 @@ def mpox_website_deploy(context):
 
 mpox_simulation_job = define_asset_job(
     name="mpox_simulation_job",
-    selection=[
-        AssetKey(["mpox", "mpox_simulation"]),
-        AssetKey(["mpox", "mpox_latest"]),
-        AssetKey(["mpox", "mpox_github"]),
-    ],
+    selection=[AssetKey(["mpox", "mpox_simulation"])],
 )
 
 
