@@ -44,8 +44,10 @@ def mpox_la_powerbi(context):
     response = requests.post(
          base_url,
         headers=headers,
-        json=payload
+        json=payload,
+         timeout=60,
     )
+    response.raise_for_status()
     data = response.json()
     filename = f"{s3_output_path}raw/mpox_la_weekly.json"
     store_assets.text_to_s3(json.dumps(data,indent=2), filename, s3_resource, metadata=metadata, contenttype='application/json')
@@ -72,7 +74,8 @@ def mpox_la_powerbi(context):
 
     df = pd.DataFrame(records)
     df['isfill'] = df['cases'].apply(lambda x: 'false' if pd.notna(x) else 'true')
-    df['cases']=df['cases'].fillna(0)
+    # Missing PowerBI counts are unreported, not confirmed zero cases.
+    # Preserve them in the raw output; the basic/statistical feeds use valid_records.
 
     # Snap week_start_date to CDC epiweek Sunday start
     df['week_start_date'] = pd.to_datetime(df['week_start_date']).apply(
@@ -142,7 +145,7 @@ def mpox_la_powerbi(context):
                         disease='Mpox',
                         metric='cases',
                         observation_type='actual',
-                        count=int(row['cases']) if pd.notna(row['cases']) else 0
+                        count=int(row['cases'])
                     )
 
                     if not stat_record.empty:
