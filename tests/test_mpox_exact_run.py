@@ -1,5 +1,5 @@
 """Exercise the real mpox exact run locator and copy guard without Dagster/S3."""
-import ast, csv, datetime as dt, json, os, pathlib, tempfile, unittest
+import ast, csv, datetime as dt, hashlib, json, os, pathlib, tempfile, unittest
 from types import SimpleNamespace
 from unittest.mock import Mock
 path=pathlib.Path("workflows/sim/src/sim/assets/mpox_forecasts.py")
@@ -30,8 +30,8 @@ class TestExactRun(unittest.TestCase):
             s.getClient.assert_not_called()
     def test_release_metadata_and_dates(self):
         today=dt.date(2026,12,15)
-        sha="a"*40
-        base=dict(publishable=True,model_revision=sha,input_sha256="b"*64,as_of="2026-12-15",forecast_origin_date="2026-12-06",forecast_date="2026-12-20",horizon_weeks=2)
+        sha="251f78c8a82d52cf5095e8f3c36e9bdf5a1c0cd3"
+        base=dict(publishable=True,model_revision=sha,predictors=["NewYorkCity","LA","Georgia","Illinois","NewJersey","SanDiego","Colorado","Massachusetts","Ohio","NewYork"],input_sha256="b"*64,as_of="2026-12-15",forecast_origin_date="2026-12-06",forecast_date="2026-12-20",horizon_weeks=2)
         obs=dict(type="observation",jurisdiction="SanDiego",epiweek_start="2026-12-06",cases=5)
         fc=dict(type="forecast",jurisdiction="SanDiego",epiweek_start="2026-12-20",method="VAR_LASSO",predicted=7,forecast_origin="2026-12-06",horizon_weeks=2,model_version=sha)
         fields=list(dict.fromkeys([*obs,*fc]))
@@ -40,9 +40,10 @@ class TestExactRun(unittest.TestCase):
             def check(summary,rows):
                 with path.open("w",newline="") as h:
                     w=csv.DictWriter(h,fieldnames=fields);w.writeheader();w.writerows(rows)
+                summary={"forecast_csv_sha256":hashlib.sha256(path.read_bytes()).hexdigest(),**summary}
                 ns["_validate_mpox_release"](summary,path,as_of=today)
             check(base,[obs,fc])
-            for changes in ({"publishable":False},{"publishable":None},{"input_sha256":""},{"as_of":"2026-12-06"},{"forecast_origin_date":"2026-11-29"},{"forecast_date":"2026-12-13"},{"horizon_weeks":1}):
+            for changes in ({"publishable":False},{"publishable":None},{"model_revision":"a"*40},{"predictors":["SanDiego"]},{"forecast_csv_sha256":"c"*64},{"input_sha256":""},{"as_of":"2026-12-06"},{"forecast_origin_date":"2026-11-29"},{"forecast_date":"2026-12-13"},{"horizon_weeks":1}):
                 with self.subTest(changes=changes), self.assertRaises(RuntimeError):check(base|changes,[obs,fc])
             for rows in ([obs,fc|{"epiweek_start":"2026-12-06"}],[obs,fc|{"predicted":"NaN"}],[obs,fc|{"forecast_origin":"2026-11-29"}],[obs,fc,fc],[obs|{"epiweek_start":"2026-12-20"},fc],[fc],[obs]):
                 with self.subTest(rows=rows), self.assertRaises(RuntimeError):check(base,rows)
