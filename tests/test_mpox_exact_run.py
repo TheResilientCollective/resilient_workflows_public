@@ -1,9 +1,9 @@
 """Exercise the real mpox exact run locator and copy guard without Dagster/S3."""
-import ast, json, os, pathlib, tempfile, unittest
+import ast, csv, datetime as dt, json, os, pathlib, tempfile, unittest
 from types import SimpleNamespace
 from unittest.mock import Mock
 path=pathlib.Path("workflows/sim/src/sim/assets/mpox_forecasts.py")
-nodes=[n for n in ast.parse(path.read_text()).body if isinstance(n,ast.FunctionDef) and n.name in ("_find_exact_mpox_run_path","copy_mpox_latest")]
+nodes=[n for n in ast.parse(path.read_text()).body if isinstance(n,ast.FunctionDef) and n.name in ("_find_exact_mpox_run_path","_validate_mpox_release","copy_mpox_latest")]
 for n in nodes:n.decorator_list=[]
 ns=dict(MPOX_API_RUN_PATH="api_run/",MPOX_BUCKET="resilientmpox",MPOX_LATEST_PATH="latest/",tempfile=tempfile,os=os,json=json,
     get_dagster_logger=lambda:Mock())
@@ -28,4 +28,22 @@ class TestExactRun(unittest.TestCase):
             ctx=SimpleNamespace(resources=SimpleNamespace(s3=s,slack=Mock()))
             with self.assertRaises(RuntimeError):ns["copy_mpox_latest"](ctx,run)
             s.getClient.assert_not_called()
+    def test_release_metadata_and_dates(self):
+        today=dt.date(2026,12,15)
+        sha="a"*40
+        base=dict(publishable=True,model_revision=sha,input_sha256="b"*64,as_of="2026-12-15",forecast_origin_date="2026-12-06",forecast_date="2026-12-20",horizon_weeks=2)
+        obs=dict(type="observation",jurisdiction="SanDiego",epiweek_start="2026-12-06",cases=5)
+        fc=dict(type="forecast",jurisdiction="SanDiego",epiweek_start="2026-12-20",method="VAR_LASSO",predicted=7,forecast_origin="2026-12-06",horizon_weeks=2,model_version=sha)
+        fields=list(dict.fromkeys([*obs,*fc]))
+        with tempfile.TemporaryDirectory() as tmp:
+            path=pathlib.Path(tmp)/"forecast.csv"
+            def check(summary,rows):
+                with path.open("w",newline="") as h:
+                    w=csv.DictWriter(h,fieldnames=fields);w.writeheader();w.writerows(rows)
+                ns["_validate_mpox_release"](summary,path,as_of=today)
+            check(base,[obs,fc])
+            for changes in ({"publishable":False},{"publishable":None},{"input_sha256":""},{"as_of":"2026-12-06"},{"forecast_origin_date":"2026-11-29"},{"forecast_date":"2026-12-13"},{"horizon_weeks":1}):
+                with self.subTest(changes=changes), self.assertRaises(RuntimeError):check(base|changes,[obs,fc])
+            for rows in ([obs,fc|{"epiweek_start":"2026-12-06"}],[obs,fc|{"predicted":"NaN"}],[obs,fc|{"forecast_origin":"2026-11-29"}],[obs,fc,fc],[obs|{"epiweek_start":"2026-12-20"},fc],[fc],[obs]):
+                with self.subTest(rows=rows), self.assertRaises(RuntimeError):check(base,rows)
 if __name__=="__main__":unittest.main()
