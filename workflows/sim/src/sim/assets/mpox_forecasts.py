@@ -136,8 +136,32 @@ def _validate_mpox_release(summary, csv_file, as_of=None):
     horizon = summary.get("horizon_weeks")
     if type(horizon) is not int or horizon != 2 or target != origin + timedelta(weeks=horizon):
         raise RuntimeError("Mpox reference origin/horizon mismatch")
-    if origin >= issue_week or target <= issue_week:
-        raise RuntimeError("Mpox target is not a future forecast")
+    # The shared VAR origin can be stale while independent AR forecasts are valid.
+    # Old single-origin manifests remain restricted to prospective joint VAR.
+    manifest = summary.get("primary_forecasts")
+    primary = {}
+    if manifest is None:
+        if origin >= issue_week or target <= issue_week:
+            raise RuntimeError("Mpox target is not a future forecast")
+        primary = {j: ("VAR_LASSO", origin, target) for j in expected_forecasts}
+    else:
+        if not isinstance(manifest, list):
+            raise RuntimeError("Invalid per-location forecast metadata")
+        for item in manifest:
+            if not isinstance(item, dict):
+                raise RuntimeError("Invalid primary forecast")
+            j = normalize(item.get("jurisdiction"))
+            method = item.get("method")
+            start = sunday(item.get("origin"))
+            end = sunday(item.get("target"))
+            if (j not in expected_forecasts or j in primary or method not in ("VAR_LASSO", "AR_LASSO")
+                    or start >= issue_week or end < issue_week or end != start + timedelta(weeks=2)
+                    or item.get("classification") != ("future_week" if end > issue_week else "current_week")
+                    or (method == "VAR_LASSO" and (start, end) != (origin, target))):
+                raise RuntimeError("Invalid primary method, origin, or target")
+            primary[j] = (method, start, end)
+        if set(primary) != expected_forecasts:
+            raise RuntimeError("Incomplete primary forecast metadata")
     observed = {}
     predictions = []
     seen = set()
@@ -162,27 +186,30 @@ def _validate_mpox_release(summary, csv_file, as_of=None):
             elif kind == "forecast":
                 method = row.get("method")
                 key = (jurisdiction, method, day)
-                if not method or key in seen:
+                if jurisdiction not in primary or method not in ("VAR_LASSO","AR_LASSO","NAIVE") or key in seen:
                     raise RuntimeError("Missing or duplicate forecast method")
                 seen.add(key)
                 try:
                     value = float(row.get("predicted", ""))
                 except (ValueError, TypeError) as exc:
                     raise RuntimeError("Invalid prediction") from exc
-                if (not math.isfinite(value) or value < 0 or day != target
-                        or row.get("forecast_origin") != origin.isoformat()
+                preferred, start, end = primary[jurisdiction]
+                if (not math.isfinite(value) or value < 0 or day != end
+                        or (preferred == "AR_LASSO" and method != preferred)
+                        or row.get("forecast_origin") != start.isoformat()
                         or row.get("horizon_weeks") != str(horizon)
                         or row.get("model_version") != summary["model_revision"]):
                     raise RuntimeError("Forecast row violates release metadata")
                 predictions.append((jurisdiction, method, day))
             else:
                 raise RuntimeError("Unknown forecast CSV row type")
-    if {jur for jur, method, _ in predictions if method == "VAR_LASSO"} != expected_forecasts:
-        raise RuntimeError("Missing or unexpected native VAR-LASSO outputs")
+    if {jur for jur, method, _ in predictions if method == primary[jur][0]} != expected_forecasts:
+        raise RuntimeError("Missing or unexpected primary native model outputs")
     if any(jur not in expected_forecasts for jur, _, _ in predictions):
         raise RuntimeError("Prediction outside admitted forecast jurisdictions")
     for jurisdiction, _, day in predictions:
-        if jurisdiction not in observed or day <= observed[jurisdiction]:
+        if (jurisdiction not in observed or day <= observed[jurisdiction]
+                or (primary[jurisdiction][0] == "AR_LASSO" and primary[jurisdiction][1] != observed[jurisdiction])):
             raise RuntimeError("Forecast overlaps or lacks observed history")
 
 
