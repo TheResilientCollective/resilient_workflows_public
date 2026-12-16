@@ -43,6 +43,15 @@ class TestExactRun(unittest.TestCase):
                 summary={"forecast_csv_sha256":hashlib.sha256(path.read_bytes()).hexdigest(),**summary}
                 ns["_validate_mpox_release"](summary,path,as_of=today)
             check(base,[obs,fc])
+            # Stale shared VAR does not block a valid independent native forecast.
+            mixed=base|{"forecast_origin_date":"2026-11-22","forecast_date":"2026-12-06",
+              "primary_forecasts":[{"jurisdiction":"SanDiego","method":"AR_LASSO","origin":"2026-12-06","target":"2026-12-20","classification":"future_week"}]}
+            check(mixed,[obs,fc|{"method":"AR_LASSO"}])
+            current=mixed|{"primary_forecasts":[{"jurisdiction":"SanDiego","method":"AR_LASSO","origin":"2026-11-29","target":"2026-12-13","classification":"current_week"}]}
+            check(current,[obs|{"epiweek_start":"2026-11-29"},fc|{"method":"AR_LASSO","forecast_origin":"2026-11-29","epiweek_start":"2026-12-13"}])
+            for bad in (mixed|{"primary_forecasts":[]},mixed|{"primary_forecasts":[{"jurisdiction":"SanDiego","method":"VAR_LASSO","origin":"2026-12-06","target":"2026-12-20","classification":"future_week"}]}):
+                with self.assertRaises(RuntimeError):check(bad,[obs,fc|{"method":"AR_LASSO"}])
+            with self.assertRaises(RuntimeError):check(mixed,[obs,fc])
             for changes in ({"publishable":False},{"publishable":None},{"model_revision":"a"*40},{"predictors":["SanDiego"]},{"predictors":["SanDiego","Philadelphia"]},{"jurisdictions":["Ohio"]},{"forecast_jurisdictions":["Washington"]},{"forecast_csv_sha256":"c"*64},{"input_sha256":""},{"as_of":"2026-12-06"},{"forecast_origin_date":"2026-11-29"},{"forecast_date":"2026-12-13"},{"horizon_weeks":1}):
                 with self.subTest(changes=changes), self.assertRaises(RuntimeError):check(base|changes,[obs,fc])
             for rows in ([obs,fc|{"epiweek_start":"2026-12-06"}],[obs,fc|{"predicted":"NaN"}],[obs,fc|{"forecast_origin":"2026-11-29"}],[obs,fc,fc],[obs|{"epiweek_start":"2026-12-20"},fc],[fc],[obs]):
