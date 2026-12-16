@@ -71,6 +71,94 @@ def _find_exact_mpox_run_path(s3_resource, run_id) -> str:
     return matches[0]
 
 
+def _validate_mpox_release(summary, csv_file, as_of=None):
+    """Fail closed before any public object is replaced. Do not repair dates here."""
+    import csv
+    import math
+    import re
+    from datetime import date, datetime, timedelta
+    from zoneinfo import ZoneInfo
+
+    if summary.get("publishable") is not True:
+        raise RuntimeError("Mpox release requires explicit publication approval")
+    if not re.fullmatch(r"[0-9a-f]{40}", str(summary.get("model_revision", ""))):
+        raise RuntimeError("Missing pinned model revision")
+    if not re.fullmatch(r"[0-9a-f]{64}", str(summary.get("input_sha256", ""))):
+        raise RuntimeError("Missing input fingerprint")
+    today = as_of or datetime.now(ZoneInfo("America/Los_Angeles")).date()
+    issue_week = today - timedelta(days=(today.weekday()+1)%7)
+
+    def parse(value):
+        try:
+            day = date.fromisoformat(value)
+            if day.isoformat() != value:
+                raise ValueError("noncanonical date")
+            return day
+        except (ValueError, TypeError) as exc:
+            raise RuntimeError("Invalid forecast date") from exc
+
+    def sunday(value):
+        day = parse(value)
+        if day.weekday() != 6:
+            raise RuntimeError("Forecast dates must be epidemiological Sundays")
+        return day
+
+    run_date = parse(summary.get("as_of"))
+    if not issue_week <= run_date <= today:
+        raise RuntimeError("Mpox forecast release is stale or future-issued")
+    origin = sunday(summary.get("forecast_origin_date"))
+    target = sunday(summary.get("forecast_date"))
+    horizon = summary.get("horizon_weeks")
+    if type(horizon) is not int or horizon != 2 or target != origin + timedelta(weeks=horizon):
+        raise RuntimeError("Mpox reference origin/horizon mismatch")
+    if origin >= issue_week or target <= issue_week:
+        raise RuntimeError("Mpox target is not a future forecast")
+    observed = {}
+    predictions = []
+    seen = set()
+    with open(csv_file, newline="", encoding="utf-8-sig") as handle:
+        for row in csv.DictReader(handle):
+            kind = row.get("type")
+            jurisdiction = row.get("jurisdiction")
+            day = sunday(row.get("epiweek_start"))
+            if not jurisdiction:
+                raise RuntimeError("Missing jurisdiction")
+            if kind == "observation":
+                value = row.get("cases", "")
+                if value in ("", None, "NA"):
+                    continue
+                try:
+                    count = float(value)
+                except ValueError as exc:
+                    raise RuntimeError("Invalid observation") from exc
+                if not math.isfinite(count) or count < 0 or not count.is_integer():
+                    raise RuntimeError("Invalid observation")
+                observed[jurisdiction] = max(day, observed.get(jurisdiction, day))
+            elif kind == "forecast":
+                method = row.get("method")
+                key = (jurisdiction, method, day)
+                if not method or key in seen:
+                    raise RuntimeError("Missing or duplicate forecast method")
+                seen.add(key)
+                try:
+                    value = float(row.get("predicted", ""))
+                except (ValueError, TypeError) as exc:
+                    raise RuntimeError("Invalid prediction") from exc
+                if (not math.isfinite(value) or value < 0 or day != target
+                        or row.get("forecast_origin") != origin.isoformat()
+                        or row.get("horizon_weeks") != str(horizon)
+                        or row.get("model_version") != summary["model_revision"]):
+                    raise RuntimeError("Forecast row violates release metadata")
+                predictions.append((jurisdiction, method, day))
+            else:
+                raise RuntimeError("Unknown forecast CSV row type")
+    if not predictions or not any(method == "VAR_LASSO" for _, method, _ in predictions):
+        raise RuntimeError("No reference VAR-LASSO prediction")
+    for jurisdiction, _, day in predictions:
+        if jurisdiction not in observed or day <= observed[jurisdiction]:
+            raise RuntimeError("Forecast overlaps or lacks observed history")
+
+
 # ── Assets ────────────────────────────────────────────────────────────────────
 
 
@@ -188,8 +276,9 @@ def copy_mpox_latest(context, mpox_simulation: str):
         s3_resource.downloadFile(bucket=MPOX_BUCKET, path=run_path+"results.json", filename=local)
         with open(local) as fh:
             summary = json.load(fh)["summary"]
-        if summary.get("publishable") is False:
-            raise RuntimeError("Nonpublishable mpox candidate; live output left unchanged")
+        forecast_csv = os.path.join(tmp, "mpox_forecasts.csv")
+        s3_resource.downloadFile(bucket=MPOX_BUCKET, path=run_path+"mpox_forecasts.csv", filename=forecast_csv)
+        _validate_mpox_release(summary, forecast_csv)
 
     s3_client = s3_resource.getClient()
     updated_files = []
