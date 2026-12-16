@@ -84,8 +84,27 @@ def _validate_mpox_release(summary, csv_file, as_of=None):
         raise RuntimeError("Mpox release requires explicit publication approval")
     if summary.get("model_revision") != "251f78c8a82d52cf5095e8f3c36e9bdf5a1c0cd3":
         raise RuntimeError("Unexpected reference model revision")
-    if summary.get("predictors") != ["NewYorkCity","LA","Georgia","Illinois","NewJersey","SanDiego","Colorado","Massachusetts","Ohio","NewYork"]:
-        raise RuntimeError("Unexpected reference predictor cohort")
+    def normalize(j):
+        return "LosAngelesCounty" if j in ("LA", "Los Angeles County") else j
+
+    def jurisdictions(field):
+        values = summary.get(field)
+        if (not isinstance(values, list) or not values or
+                any(not isinstance(j, str) or not j.strip() or
+                    re.sub(r"[^a-z]", "", j.lower()) in
+                    ("philadelphia", "philadelphiacounty", "philadelphiacity")
+                    for j in values)):
+            raise RuntimeError(f"Invalid {field}")
+        normalized = {normalize(j) for j in values}
+        if len(normalized) != len(values):
+            raise RuntimeError(f"Duplicate {field}")
+        return normalized
+
+    predictors = jurisdictions("predictors")
+    portal = jurisdictions("jurisdictions")
+    expected_forecasts = jurisdictions("forecast_jurisdictions")
+    if len(predictors) < 2 or not expected_forecasts <= portal <= predictors:
+        raise RuntimeError("Invalid configured predictor/output relationship")
     with open(csv_file, "rb") as handle:
         if hashlib.sha256(handle.read()).hexdigest() != summary.get("forecast_csv_sha256"):
             raise RuntimeError("Forecast CSV fingerprint mismatch")
@@ -125,10 +144,10 @@ def _validate_mpox_release(summary, csv_file, as_of=None):
     with open(csv_file, newline="", encoding="utf-8-sig") as handle:
         for row in csv.DictReader(handle):
             kind = row.get("type")
-            jurisdiction = row.get("jurisdiction")
+            jurisdiction = normalize(row.get("jurisdiction"))
             day = sunday(row.get("epiweek_start"))
-            if not jurisdiction:
-                raise RuntimeError("Missing jurisdiction")
+            if jurisdiction not in portal:
+                raise RuntimeError("Unexpected output jurisdiction")
             if kind == "observation":
                 value = row.get("cases", "")
                 if value in ("", None, "NA"):
@@ -158,8 +177,10 @@ def _validate_mpox_release(summary, csv_file, as_of=None):
                 predictions.append((jurisdiction, method, day))
             else:
                 raise RuntimeError("Unknown forecast CSV row type")
-    if not predictions or not any(method == "VAR_LASSO" for _, method, _ in predictions):
-        raise RuntimeError("No reference VAR-LASSO prediction")
+    if {jur for jur, method, _ in predictions if method == "VAR_LASSO"} != expected_forecasts:
+        raise RuntimeError("Missing or unexpected native VAR-LASSO outputs")
+    if any(jur not in expected_forecasts for jur, _, _ in predictions):
+        raise RuntimeError("Prediction outside admitted forecast jurisdictions")
     for jurisdiction, _, day in predictions:
         if jurisdiction not in observed or day <= observed[jurisdiction]:
             raise RuntimeError("Forecast overlaps or lacks observed history")
