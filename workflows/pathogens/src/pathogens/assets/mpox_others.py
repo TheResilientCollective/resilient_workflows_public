@@ -56,21 +56,59 @@ def mpox_la_powerbi(context):
         data["results"][0]["result"]["data"]["dsr"]["DS"][0]["PH"][1]["DM1"]
     )
 
-    # Extract records
+    # Power BI data-shape rows omit repeated cells (R bitmask) and null
+    # cells (Ø bitmask). In the weekly schema G0 is date, M0 is count.
+    # A date-only C array with R bit 1 set is a repeated count, not missing.
     records = []
+    previous = None
+    schema = None
     for row in rows:
-        cols = row["C"]
-        # Some rows might have only a date or a note at the end
-        if len(cols) >= 2:
-            ts = cols[0]
-            count = cols[1]
-            # Convert the ms timestamp to date
-            date = datetime.utcfromtimestamp(ts / 1000).date()
-            records.append({"week_start_date": date, "cases": count})
-        elif len(cols) == 1 and isinstance(cols[0], int):
-            # Only date, count is missing
-            date = datetime.utcfromtimestamp(cols[0] / 1000).date()
-            records.append({"week_start_date": date, "cases": None})
+        if "S" in row:
+            schema = [field["N"] for field in row["S"]]
+            if schema[:2] != ["G0", "M0"]:
+                raise ValueError("Unexpected LA weekly Power BI date/count schema")
+            previous = None
+        cols = row.get("C", [])
+        repeat = row.get("R", 0)
+        nulls = row.get("Ø", 0)
+        if not isinstance(repeat, int) or not isinstance(nulls, int) or repeat < 0 or nulls < 0:
+            raise ValueError("Invalid Power BI compression masks")
+        if schema is not None:
+            if repeat & nulls or (repeat | nulls) >> len(schema):
+                raise ValueError("Invalid Power BI compression masks for schema")
+            decoded = []
+            pos = 0
+            for i in range(len(schema)):
+                if repeat & (1 << i):
+                    if previous is None:
+                        raise ValueError("Power BI repeat without previous row")
+                    decoded.append(previous[i])
+                elif nulls & (1 << i):
+                    decoded.append(None)
+                else:
+                    if pos >= len(cols):
+                        raise ValueError("Truncated Power BI row")
+                    decoded.append(cols[pos])
+                    pos += 1
+            if pos != len(cols):
+                raise ValueError("Unexpected Power BI cells")
+            previous = decoded
+            ts, count = decoded[:2]
+        else:
+            if repeat or nulls:
+                raise ValueError("Compressed Power BI row without schema")
+            if not cols:
+                raise ValueError("Empty Power BI row")
+            ts, count = cols[0], cols[1] if len(cols) > 1 else None
+        if not isinstance(ts, int):
+            raise ValueError("Invalid LA weekly timestamp")
+        if count is not None and (isinstance(count, bool) or not isinstance(count, (int, float))
+                                  or count < 0 or not float(count).is_integer()):
+            raise ValueError("Invalid LA weekly count")
+        date = datetime.utcfromtimestamp(ts / 1000).date()
+        records.append({"week_start_date": date, "cases": count})
+    if not records:
+        raise ValueError("Empty LA weekly source")
 
     df = pd.DataFrame(records)
     df['isfill'] = df['cases'].apply(lambda x: 'false' if pd.notna(x) else 'true')
