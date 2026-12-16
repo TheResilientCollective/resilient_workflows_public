@@ -44,6 +44,23 @@ class TestLA(unittest.TestCase):
         self.assertEqual(raw[0]["cases"].isna().tolist(),[False,False,True,True])
         self.assertEqual(basic[0]["Count"].tolist(),[4,0])
         self.assertEqual(stats,[4,0])
+    def test_powerbi_repeat_is_not_missing(self):
+        ts=lambda d:int(dt.datetime(2026,11,d,tzinfo=dt.timezone.utc).timestamp()*1000)
+        schema=[{"N":n} for n in ["G0","M0","M1","M2","M3","M4","M5","M6","M7","M8","M9"]]
+        raw,basic,stats=run_asset([
+            {"S":schema,"C":[ts(1),4,"#,0","'N/A'","black","gray"],"Ø":1368},
+            {"C":[ts(8)],"R":2046},
+            {"C":[ts(15),0],"R":2044},
+            {"C":[ts(22)],"R":2046},
+            {"C":[ts(29)],"R":2044,"Ø":2},
+        ])
+        self.assertEqual(raw[0]["isfill"].tolist(),["false","false","false","false","true"])
+        self.assertEqual(basic[0]["Count"].tolist(),[4,4,0,0])
+        self.assertEqual(stats,[4,4,0,0])
+    def test_invalid_compression_fails_closed(self):
+        ts=int(dt.datetime(2026,11,1,tzinfo=dt.timezone.utc).timestamp()*1000)
+        with self.assertRaises(ValueError):run_asset([{"C":[ts],"R":2}])
+        with self.assertRaises(ValueError):run_asset([{"S":[{"N":"G0"},{"N":"M0"}],"C":[ts],"R":2}])
     def test_http_error_fails_before_parse(self):
         with self.assertRaises(RuntimeError):run_asset([],RuntimeError("HTTP error"))
 if __name__=="__main__":unittest.main()
