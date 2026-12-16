@@ -74,6 +74,7 @@ def _find_exact_mpox_run_path(s3_resource, run_id) -> str:
 def _validate_mpox_release(summary, csv_file, as_of=None):
     """Fail closed before any public object is replaced. Do not repair dates here."""
     import csv
+    import hashlib
     import math
     import re
     from datetime import date, datetime, timedelta
@@ -81,8 +82,13 @@ def _validate_mpox_release(summary, csv_file, as_of=None):
 
     if summary.get("publishable") is not True:
         raise RuntimeError("Mpox release requires explicit publication approval")
-    if not re.fullmatch(r"[0-9a-f]{40}", str(summary.get("model_revision", ""))):
-        raise RuntimeError("Missing pinned model revision")
+    if summary.get("model_revision") != "251f78c8a82d52cf5095e8f3c36e9bdf5a1c0cd3":
+        raise RuntimeError("Unexpected reference model revision")
+    if summary.get("predictors") != ["NewYorkCity","LA","Georgia","Illinois","NewJersey","SanDiego","Colorado","Massachusetts","Ohio","NewYork"]:
+        raise RuntimeError("Unexpected reference predictor cohort")
+    with open(csv_file, "rb") as handle:
+        if hashlib.sha256(handle.read()).hexdigest() != summary.get("forecast_csv_sha256"):
+            raise RuntimeError("Forecast CSV fingerprint mismatch")
     if not re.fullmatch(r"[0-9a-f]{64}", str(summary.get("input_sha256", ""))):
         raise RuntimeError("Missing input fingerprint")
     today = as_of or datetime.now(ZoneInfo("America/Los_Angeles")).date()
