@@ -35,3 +35,5 @@ from .sandiego_epidemiology_testing_forecasts import (
 
 from .forecast_freshness import forecast_freshness_alert_sensor
 from .resilientllm_status import resilientllm_status_sensor
+
+from .shield_brief_archive import shield_brief_draft_archive
