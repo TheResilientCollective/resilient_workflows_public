@@ -692,24 +692,6 @@ resilientllm_sd_disease_job = define_asset_job(
 @asset(
     group_name="health",
     key_prefix="sandiego",
-    name="shield_ili_publication_shadow",
-    required_resource_keys={"s3"},
-    ins={"sandiego_epidemiology_testing_forecast": AssetIn(key=AssetKey(["sandiego", "sandiego_epidemiology_testing_forecast"]))},
-)
-def shield_ili_publication_shadow(context, sandiego_epidemiology_testing_forecast: dict):
-    """Manual pilot: do not enable automation until producer/County review."""
-    from datetime import datetime
-    from zoneinfo import ZoneInfo
-    from sim.utils.ili_publication import publish_shadow
-    result = sandiego_epidemiology_testing_forecast
-    return publish_shadow(context.resources.s3, FORECAST_BUCKET, result.get("run_dir"),
-                          (result.get("run_info") or {}).get("id"),
-                          datetime.now(ZoneInfo("America/Los_Angeles")).date())
-
-
-@asset(
-    group_name="health",
-    key_prefix="sandiego",
     name="resilientllm_sd_disease",
     required_resource_keys={"resilientllm", "slack",  "s3"},
     deps=[LLM_REQUEST_ASSET_KEY],

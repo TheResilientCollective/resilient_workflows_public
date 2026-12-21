@@ -26,7 +26,6 @@ from .orange_ny_epidemiology_forecasts import (
 from .sandiego_epidemiology_testing_forecasts import (
     sandiego_epidemiology_testing_forecast,
     sandiego_epidemiology_testing_forecast_latest,
-    shield_ili_publication_shadow,
     resilientllm_asset,
     resilientllm_by_disease_asset,
     resilientllm_by_disease_request,
