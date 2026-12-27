@@ -735,12 +735,8 @@ def check_mpox_weekly_no_negative_counts(context):
 
     try:
         # Read the most recent mpox_weekly data from S3 (CSV format)
-        bucket_name = s3_resource.bucket
         file_path = f'{s3_output_path}/output/mpox_weekly_states.csv'
-
-        # Get object from S3
-        obj = s3_resource.get_client().get_object(Bucket=bucket_name, Key=file_path)
-        df = pd.read_csv(obj['Body'])
+        df = pd.read_csv(io.BytesIO(s3_resource.getFile(file_path)))
 
         if df is None or df.empty:
             return AssetCheckResult(
@@ -757,7 +753,7 @@ def check_mpox_weekly_no_negative_counts(context):
         for col in count_columns:
             if col in df.columns:
                 negative_mask = df[col] < 0
-                negative_count = negative_mask.sum()
+                negative_count = int(negative_mask.sum())
                 if negative_count > 0:
                     negative_findings[col] = {
                         'count': negative_count,
@@ -811,12 +807,8 @@ def check_measles_weekly_no_negative_counts(context):
 
     try:
         # Read the most recent measles_weekly data from S3 (CSV format)
-        bucket_name = s3_resource.bucket
         file_path = f'{s3_output_path}/output/measles_weekly_states.csv'
-
-        # Get object from S3
-        obj = s3_resource.get_client().get_object(Bucket=bucket_name, Key=file_path)
-        df = pd.read_csv(obj['Body'])
+        df = pd.read_csv(io.BytesIO(s3_resource.getFile(file_path)))
 
         if df is None or df.empty:
             return AssetCheckResult(
@@ -833,7 +825,7 @@ def check_measles_weekly_no_negative_counts(context):
         for col in count_columns:
             if col in df.columns:
                 negative_mask = df[col] < 0
-                negative_count = negative_mask.sum()
+                negative_count = int(negative_mask.sum())
                 if negative_count > 0:
                     negative_findings[col] = {
                         'count': negative_count,

@@ -25,7 +25,7 @@ from resilient_core.utils.data_quality_checks import (
 
 
 # Configuration for surveillance period
-SURVEILLANCE_START_DATE = "2022-01-01"  # Start of consistent surveillance
+SURVEILLANCE_START_DATE = "2022-01-02"  # CDC (MMWR) week 1 of 2022, start of consistent surveillance
 SURVEILLANCE_END_DATE = None  # None = current date
 
 
@@ -39,12 +39,11 @@ def check_mpox_weekly_completeness(context) -> AssetCheckResult:
     """
     logger = get_dagster_logger()
     s3_resource = context.resources.s3
-    bucket = s3_resource.bucket_name
 
     try:
         # Load the basic epidemiology schema data
-        s3_path = 'pathogens/cdc/nndss/output/validated_epi_schema/mpox_weekly_basic'
-        df = load_resilient_epi_data(bucket, s3_path)
+        s3_path = 'pathogens/cdc/nndss/output/validated_epi_schema/mpox_usa_weekly_basic'
+        df = load_resilient_epi_data(s3_resource, s3_path)
 
         if df.empty:
             return AssetCheckResult(
@@ -79,7 +78,7 @@ def check_mpox_weekly_completeness(context) -> AssetCheckResult:
 
         return AssetCheckResult(
             passed=(results['status'] == 'PASS'),
-            severity=AssetCheckSeverity.WARN if results['status'] == 'FAIL' else AssetCheckSeverity.INFO,
+            severity=AssetCheckSeverity.WARN,
             description=message,
             metadata=metadata
         )
@@ -109,11 +108,10 @@ def check_measles_weekly_completeness(context) -> AssetCheckResult:
     """
     logger = get_dagster_logger()
     s3_resource = context.resources.s3
-    bucket = s3_resource.bucket_name
     try:
         # Load the basic epidemiology schema data
-        s3_path = 'pathogens/cdc/nndss/output/validated_epi_schema/measles_weekly_basic'
-        df = load_resilient_epi_data(bucket, s3_path)
+        s3_path = 'pathogens/cdc/nndss/output/validated_epi_schema/measles_usa_weekly_basic'
+        df = load_resilient_epi_data(s3_resource, s3_path)
 
         if df.empty:
             return AssetCheckResult(
@@ -149,7 +147,7 @@ def check_measles_weekly_completeness(context) -> AssetCheckResult:
 
         return AssetCheckResult(
             passed=(results['status'] == 'PASS'),
-            severity=AssetCheckSeverity.WARN if results['status'] == 'FAIL' else AssetCheckSeverity.INFO,
+            severity=AssetCheckSeverity.WARN,
             description=message,
             metadata=metadata
         )
@@ -178,12 +176,12 @@ def check_mpox_statistical_extension_completeness(context) -> AssetCheckResult:
     Validates statistical extension format data for metric completeness and temporal coverage.
     """
     logger = get_dagster_logger()
-    bucket = context.resources.s3.bucket_name
+    s3_resource = context.resources.s3
 
     try:
         # Load the statistical extension schema data
-        s3_path = 'pathogens/cdc/nndss/output/validated_epi_schema/mpox_weekly_statistical'
-        df = load_resilient_epi_data(bucket, s3_path)
+        s3_path = 'pathogens/cdc/nndss/output/validated_epi_schema/mpox_usa_weekly_statistical'
+        df = load_resilient_epi_data(s3_resource, s3_path)
 
         if df.empty:
             return AssetCheckResult(
@@ -229,7 +227,7 @@ def check_mpox_statistical_extension_completeness(context) -> AssetCheckResult:
 
         return AssetCheckResult(
             passed=(results['status'] == 'PASS' and len(missing_metrics) == 0),
-            severity=AssetCheckSeverity.WARN if results['status'] == 'FAIL' or missing_metrics else AssetCheckSeverity.INFO,
+            severity=AssetCheckSeverity.WARN,
             description=message,
             metadata=metadata
         )
@@ -262,7 +260,7 @@ def check_measles_statistical_extension_completeness(context) -> AssetCheckResul
 
     try:
         # Load the statistical extension schema data
-        s3_path = 'pathogens/cdc/nndss/output/validated_epi_schema/measles_weekly_statistical'
+        s3_path = 'pathogens/cdc/nndss/output/validated_epi_schema/measles_usa_weekly_statistical'
         df = load_resilient_epi_data(s3_resource, s3_path)
 
         if df.empty:
@@ -316,7 +314,7 @@ def check_measles_statistical_extension_completeness(context) -> AssetCheckResul
 
         return AssetCheckResult(
             passed=(results['status'] == 'PASS' and len(missing_combinations) == 0),
-            severity=AssetCheckSeverity.WARN if results['status'] == 'FAIL' or missing_combinations else AssetCheckSeverity.INFO,
+            severity=AssetCheckSeverity.WARN,
             description=message,
             metadata=metadata
         )
@@ -349,7 +347,7 @@ def check_mpox_zero_counts_preserved(context) -> AssetCheckResult:
 
     try:
         # Load the basic epidemiology schema data
-        s3_path = 'pathogens/cdc/nndss/output/validated_epi_schema/mpox_weekly_basic'
+        s3_path = 'pathogens/cdc/nndss/output/validated_epi_schema/mpox_usa_weekly_basic'
         df = load_resilient_epi_data(s3_resource, s3_path)
 
         if df.empty:
@@ -405,7 +403,7 @@ def check_mpox_zero_counts_preserved(context) -> AssetCheckResult:
 
         return AssetCheckResult(
             passed=passed,
-            severity=AssetCheckSeverity.WARN if not passed else AssetCheckSeverity.INFO,
+            severity=AssetCheckSeverity.WARN,
             description=message,
             metadata=metadata
         )
@@ -432,7 +430,7 @@ def check_measles_zero_counts_preserved(context) -> AssetCheckResult:
 
     try:
         # Load the basic epidemiology schema data
-        s3_path = 'pathogens/cdc/nndss/output/validated_epi_schema/measles_weekly_basic'
+        s3_path = 'pathogens/cdc/nndss/output/validated_epi_schema/measles_usa_weekly_basic'
         df = load_resilient_epi_data(s3_resource, s3_path)
 
         if df.empty:
@@ -488,7 +486,7 @@ def check_measles_zero_counts_preserved(context) -> AssetCheckResult:
 
         return AssetCheckResult(
             passed=passed,
-            severity=AssetCheckSeverity.WARN if not passed else AssetCheckSeverity.INFO,
+            severity=AssetCheckSeverity.WARN,
             description=message,
             metadata=metadata
         )
