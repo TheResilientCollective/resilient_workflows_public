@@ -88,6 +88,16 @@ cd deploy
 docker compose -f dagster_core.yml -f dagster_workflows.yml up
 ```
 
+## Branch Naming
+
+Agents must never commit to `master` directly. Create a branch named:
+
+- `fix/{fixname}` — bug fixes
+- `feature/{featurename}` — new functionality or refactors
+- `data/{newdatafeedname}` — new data feeds / source ingestion
+
+Use lowercase kebab-case for the name part (e.g. `fix/la-mpox-missing-counts`, `data/apcd-v2`).
+
 ## Project Overview
 
 This is a Dagster-based data pipeline system for environmental monitoring and public health surveillance, focusing on the San Diego/Tijuana border region. The system processes data from multiple APIs and sources to create standardized datasets for air quality, water quality, health surveillance, and environmental complaints.
