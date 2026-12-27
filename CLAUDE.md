@@ -90,13 +90,11 @@ docker compose -f dagster_core.yml -f dagster_workflows.yml up
 
 ## Branch Naming
 
-Agents must never commit to `master` directly. Create a branch named:
+Agents must never commit to `master` directly. Branch names must start with one of these prefixes (CI workflows are configured on them); the rest of the name is free-form:
 
-- `fix/{fixname}` — bug fixes
-- `feature/{featurename}` — new functionality or refactors
-- `data/{newdatafeedname}` — new data feeds / source ingestion
-
-Use lowercase kebab-case for the name part (e.g. `fix/la-mpox-missing-counts`, `data/apcd-v2`).
+- `fix/` — bug fixes
+- `feature/` — new functionality or refactors
+- `data/` — new data feeds / source ingestion
 
 ## Project Overview
 
