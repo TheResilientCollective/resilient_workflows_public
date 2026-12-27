@@ -7,7 +7,7 @@ from epiweeks import Week
 import json
 
 PATH=pathlib.Path("workflows/pathogens/src/pathogens/assets/mpox_others.py")
-def run_asset(rows,status_error=None):
+def run_asset(rows,status_error=None,payload=None):
     raw_frames=[]
     basic_frames=[]
     stat_counts=[]
@@ -16,7 +16,7 @@ def run_asset(rows,status_error=None):
         store_dataframe_to_s3=lambda df,*a,**kw:basic_frames.append(df.copy()))
     response=Mock()
     response.raise_for_status.side_effect=status_error
-    response.json.return_value={"results":[{"result":{"data":{"dsr":{"DS":[{"PH":[{},{"DM1":rows}]}]}}}}]}
+    response.json.return_value={"results":[{"result":{"data":{"dsr":{"DS":[{"PH":[{},{"DM1":rows}]}]}}}}]} if payload is None else payload
     requests=SimpleNamespace(post=Mock(return_value=response))
     def stat(**kw):
         stat_counts.append(kw["count"])
@@ -63,4 +63,7 @@ class TestLA(unittest.TestCase):
         with self.assertRaises(ValueError):run_asset([{"S":[{"N":"G0"},{"N":"M0"}],"C":[ts],"R":2}])
     def test_http_error_fails_before_parse(self):
         with self.assertRaises(RuntimeError):run_asset([],RuntimeError("HTTP error"))
+    def test_error_in_ok_response_is_named(self):
+        with self.assertRaisesRegex(ValueError,"no weekly rows.*ModelNotFound"):
+            run_asset([],payload={"results":[{"result":{"error":{"code":"ModelNotFound"}}}]})
 if __name__=="__main__":unittest.main()

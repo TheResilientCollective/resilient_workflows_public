@@ -1,7 +1,7 @@
 import requests
 import json
 import pandas as pd
-from dagster import asset, AutomationCondition, schedule, RunRequest, define_asset_job, AssetKey, get_dagster_logger
+from dagster import asset, AutomationCondition, Backoff, RetryPolicy, schedule, RunRequest, define_asset_job, AssetKey, get_dagster_logger
 import geopandas as gpd
 from datetime import datetime, date
 import requests
@@ -16,12 +16,16 @@ from resilient_core.utils.resilient_epi_schemas import (
     create_statistical_extension_record
 )
 
+# County sites drop requests now and then; the next scheduled read is a week away.
+COUNTY_RETRY_POLICY = RetryPolicy(max_retries=3, delay=60, backoff=Backoff.EXPONENTIAL)
+
 s3_output_path = 'pathogens/ca/counties/'
 s3_latest_path = 'pathogens/mpox/california'
 
 @asset(group_name="pathogens", key_prefix="mpox",
        name="mpox_la_weekly",
 required_resource_keys={"s3"},
+       retry_policy=COUNTY_RETRY_POLICY,
        automation_condition=AutomationCondition.eager())
 
 def mpox_la_powerbi(context):
@@ -35,6 +39,7 @@ def mpox_la_powerbi(context):
 
     base_url = "https://wabi-us-gov-iowa-api.analysis.usgovcloudapi.net/public/reports/querydata?synchronous=true"
     resource_key= "4b92a22d-c5c1-4980-aa08-3f219122e6aa"
+                 #4b92a22d-c5c1-4980-aa08-3f219122e6aa
     headers = {
         "Content-Type":"application/json, text/plain"
                ,"x-powerbi-resourcekey":resource_key}
@@ -52,9 +57,14 @@ def mpox_la_powerbi(context):
     filename = f"{s3_output_path}raw/mpox_la_weekly.json"
     store_assets.text_to_s3(json.dumps(data,indent=2), filename, s3_resource, metadata=metadata, contenttype='application/json')
 
-    rows = (
-        data["results"][0]["result"]["data"]["dsr"]["DS"][0]["PH"][1]["DM1"]
-    )
+    # Power BI reports query errors inside a 200 response. Surface them here
+    # instead of failing later with a bare KeyError.
+    try:
+        rows = data["results"][0]["result"]["data"]["dsr"]["DS"][0]["PH"][1]["DM1"]
+    except (KeyError, IndexError, TypeError) as e:
+        raise ValueError(
+            f"LA weekly Power BI response has no weekly rows: {json.dumps(data)[:500]}"
+        ) from e
 
     # Power BI data-shape rows omit repeated cells (R bitmask) and null
     # cells (Ø bitmask). In the weekly schema G0 is date, M0 is count.
@@ -218,6 +228,7 @@ def mpox_la_powerbi(context):
 @asset(group_name="pathogens", key_prefix="mpox",
        name="mpox_sf_weekly",
 required_resource_keys={"s3"},
+       retry_policy=COUNTY_RETRY_POLICY,
        automation_condition=AutomationCondition.eager())
 def mpox_sf_weekly(context):
     '''https://data.sfgov.org/Health-and-Social-Services/Mpox-Cases-Over-Time/vi7r-brsi/explore/query/SELECT%0A%20%20%60episode_date%60%2C%0A%20%20%60new_cases%60%2C%0A%20%20%60cumulative_cases%60%2C%0A%20%20%60max_episode_date%60%2C%0A%20%20%60data_as_of%60%2C%0A%20%20%60data_updated_at%60%2C%0A%20%20%60data_loaded_at%60/page/filter'''
