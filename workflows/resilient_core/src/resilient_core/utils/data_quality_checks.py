@@ -6,12 +6,15 @@ in epidemiological surveillance datasets, with focus on temporal completeness
 and disease-specific validation.
 """
 
+import io
+
 import pandas as pd
 import geopandas as gpd
-from datetime import datetime, timedelta, date
+from datetime import datetime, date
 from typing import Dict, List, Optional, Tuple, Union
 from dagster import get_dagster_logger, asset_check, AssetCheckResult, AssetCheckSeverity
 import numpy as np
+from epiweeks import Week
 
 
 class DataCompletenessError(Exception):
@@ -22,7 +25,9 @@ class DataCompletenessError(Exception):
 def generate_expected_weekly_dates(start_date: Union[str, datetime, date],
                                  end_date: Union[str, datetime, date]) -> List[str]:
     """
-    Generate a list of expected weekly dates (Monday start) between start_date and end_date.
+    Generate the expected CDC epiweek start dates (Sundays) between start_date and end_date.
+
+    The epi schemas snap every date to its CDC epiweek, so weeks start on Sunday.
 
     Args:
         start_date: Start date for the range
@@ -41,16 +46,11 @@ def generate_expected_weekly_dates(start_date: Union[str, datetime, date],
     elif isinstance(end_date, datetime):
         end_date = end_date.date()
 
-    # Find the Monday of the week containing start_date
-    days_since_monday = start_date.weekday()
-    week_start = start_date - timedelta(days=days_since_monday)
-
     weekly_dates = []
-    current_date = week_start
-
-    while current_date <= end_date:
-        weekly_dates.append(current_date.strftime('%Y-%m-%d'))
-        current_date += timedelta(days=7)
+    week = Week.fromdate(start_date)  # CDC epiweek (Sunday start)
+    while week.startdate() <= end_date:
+        weekly_dates.append(week.startdate().strftime('%Y-%m-%d'))
+        week += 1
 
     return weekly_dates
 
@@ -283,7 +283,7 @@ def load_resilient_epi_data(s3_resource, s3_path: str) -> pd.DataFrame:
     Load resilient epi schema data from S3 for quality checking.
 
     Args:
-        s3_resource: Dagster S3 resource
+        s3_resource: resilient_core S3Resource (reads through getFile)
         s3_path: S3 path to the data file (without extension)
 
     Returns:
@@ -292,13 +292,13 @@ def load_resilient_epi_data(s3_resource, s3_path: str) -> pd.DataFrame:
     try:
         # Try to load as CSV first
         csv_path = f"{s3_path}.csv"
-        df = pd.read_csv(f"s3://{s3_resource.bucket}/{csv_path}")
+        df = pd.read_csv(io.BytesIO(s3_resource.getFile(csv_path)))
         return df
     except Exception as csv_error:
         try:
             # Try to load as GeoJSON
             geojson_path = f"{s3_path}.geojson"
-            gdf = gpd.read_file(f"s3://{s3_resource.bucket}/{geojson_path}")
+            gdf = gpd.read_file(io.BytesIO(s3_resource.getFile(geojson_path)))
             return pd.DataFrame(gdf.drop(columns=['geometry'], errors='ignore'))
         except Exception as geojson_error:
             raise DataCompletenessError(
